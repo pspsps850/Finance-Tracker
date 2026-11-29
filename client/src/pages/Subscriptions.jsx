@@ -64,7 +64,9 @@ function SubscriptionEditor({ subscription, accounts, categories, onClose, onSav
   }
 
   const categoryOptions = categories
-    .filter((category) => ['needs', 'wants', 'savings'].includes(category.type))
+    .filter((category) =>
+      ['needs', 'wants', 'savings', 'utilities', 'maintenance', 'others'].includes(category.type),
+    )
     .map((category) => ({ value: category.id, label: category.name }))
 
   return (

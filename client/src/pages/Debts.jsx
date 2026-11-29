@@ -12,10 +12,11 @@ import { Money } from '../components/Money.jsx'
 import { PageHeader } from '../components/PageHeader.jsx'
 import { ProgressBar } from '../components/ProgressBar.jsx'
 import { useToast } from '../components/Toast.jsx'
+import { todayKey } from '../lib/dates.js'
 import { centsToInput, parseMoney, percentOf } from '../lib/money.js'
 import { errorMessage, fieldErrors } from '../lib/errors.js'
 import { useResource } from '../lib/useResource.js'
-import { hasErrors, validateDebt } from '../lib/validation.js'
+import { hasErrors, validateDebt, validatePayment } from '../lib/validation.js'
 
 function DebtEditor({ debt, accounts, onClose, onSaved }) {
   const [form, setForm] = useState({
@@ -100,12 +101,14 @@ function DebtEditor({ debt, accounts, onClose, onSaved }) {
               placeholder="Car loan"
             />
           </Field>
-          <Field label="Linked account" htmlFor="debt-account" hint="Optional.">
+          <Field label="Linked account" htmlFor="debt-account" hint="Optional. Active liability accounts only.">
             <Select
               id="debt-account"
               value={form.account_id}
               onChange={update('account_id')}
-              options={accounts.map((account) => ({ value: account.id, label: account.name }))}
+              options={accounts
+                .filter((account) => account.type === 'liability' && account.is_active)
+                .map((account) => ({ value: account.id, label: account.name }))}
               placeholder="No account"
             />
           </Field>
@@ -157,6 +160,107 @@ function DebtEditor({ debt, accounts, onClose, onSaved }) {
   )
 }
 
+function PaymentEditor({ debt, accounts, onClose, onSaved }) {
+  const sourceAccounts = accounts.filter(
+    (account) => account.type === 'asset' && account.is_active && !account.deleted_at,
+  )
+  const [form, setForm] = useState({ amount: '', from_account_id: '', occurred_at: todayKey() })
+  const [errors, setErrors] = useState({})
+  const [formError, setFormError] = useState(null)
+  const [busy, setBusy] = useState(false)
+
+  const update = (key) => (event) => {
+    const value = event?.target ? event.target.value : event
+    setForm((current) => ({ ...current, [key]: value }))
+  }
+
+  const submit = async (event) => {
+    event.preventDefault()
+    setFormError(null)
+    const nextErrors = validatePayment(form)
+    setErrors(nextErrors)
+    if (hasErrors(nextErrors) || sourceAccounts.length === 0) return
+
+    const payload = {
+      amount_cents: parseMoney(form.amount),
+      from_account_id: Number(form.from_account_id),
+    }
+    if (form.occurred_at) payload.occurred_at = form.occurred_at
+
+    setBusy(true)
+    try {
+      await api.debts.pay(debt.id, payload)
+      onSaved()
+    } catch (caught) {
+      setErrors(fieldErrors(caught))
+      setFormError(caught)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const disabled = busy || sourceAccounts.length === 0
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title={`Pay ${debt.name}`}
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose} disabled={busy}>
+            Cancel
+          </Button>
+          <Button onClick={submit} loading={busy} disabled={sourceAccounts.length === 0}>
+            Record payment
+          </Button>
+        </>
+      }
+    >
+      <form className="form" onSubmit={submit} noValidate>
+        <Field label="Amount" htmlFor="payment-amount" error={errors.amount}>
+          <MoneyInput
+            id="payment-amount"
+            value={form.amount}
+            onChange={update('amount')}
+            disabled={disabled}
+          />
+        </Field>
+        <Field
+          label="Pay from"
+          htmlFor="payment-source"
+          error={errors.from_account_id}
+          hint="Only active asset accounts can fund a payment."
+        >
+          <Select
+            id="payment-source"
+            value={form.from_account_id}
+            onChange={update('from_account_id')}
+            disabled={disabled}
+            placeholder="Choose an account"
+            options={sourceAccounts.map((account) => ({ value: account.id, label: account.name }))}
+          />
+        </Field>
+        <Field label="Date" htmlFor="payment-date" hint="Leave blank to use today.">
+          <Input
+            id="payment-date"
+            type="date"
+            value={form.occurred_at}
+            onChange={update('occurred_at')}
+            disabled={busy}
+          />
+        </Field>
+        {sourceAccounts.length === 0 ? (
+          <FormError>
+            No active asset account is available. Create or restore one before paying a debt.
+          </FormError>
+        ) : null}
+        <FormError>{formError ? errorMessage(formError) : null}</FormError>
+      </form>
+    </Modal>
+  )
+}
+
 export function Debts() {
   const notify = useToast()
   const { data, loading, error, reload } = useResource(async () => {
@@ -164,6 +268,7 @@ export function Debts() {
     return { debts, accounts }
   }, [])
   const [editor, setEditor] = useState(null)
+  const [payment, setPayment] = useState(null)
   const [pendingDelete, setPendingDelete] = useState(null)
   const [deleting, setDeleting] = useState(false)
 
@@ -202,6 +307,9 @@ export function Debts() {
   }
 
   const { debts, accounts } = data
+  const hasSourceAccount = accounts.some(
+    (account) => account.type === 'asset' && account.is_active && !account.deleted_at,
+  )
   const totalOwed = debts.reduce((total, debt) => total + debt.current_balance_cents, 0)
   const totalMinimum = debts.reduce((total, debt) => total + debt.minimum_payment_cents, 0)
 
@@ -274,6 +382,17 @@ export function Debts() {
                       <td className="table__num"><Money value={debt.minimum_payment_cents} /></td>
                       <td className="mono">{debt.due_day ? `Day ${debt.due_day}` : '—'}</td>
                       <td className="table__actions">
+                        {debt.account_id ? (
+                          <button
+                            type="button"
+                            className="row-action"
+                            onClick={() => setPayment({ debt })}
+                            disabled={!hasSourceAccount}
+                            title={hasSourceAccount ? undefined : 'No active asset account available'}
+                          >
+                            Pay
+                          </button>
+                        ) : null}
                         <button type="button" className="row-action" onClick={() => setEditor({ debt })}>
                           Edit
                         </button>
@@ -292,7 +411,7 @@ export function Debts() {
             </table>
           </div>
           <p className="table-foot">
-            Balances are updated by hand. Payments recorded as transactions do not change this number automatically.
+            Paying a debt posts a transfer from the chosen asset account and updates the balance here.
           </p>
         </Card>
       )}
@@ -305,6 +424,19 @@ export function Debts() {
           onSaved={() => {
             setEditor(null)
             notify(editor.debt ? 'Debt updated.' : 'Debt added.')
+            reload()
+          }}
+        />
+      ) : null}
+
+      {payment ? (
+        <PaymentEditor
+          debt={payment.debt}
+          accounts={accounts}
+          onClose={() => setPayment(null)}
+          onSaved={() => {
+            setPayment(null)
+            notify('Payment recorded.')
             reload()
           }}
         />

@@ -8,7 +8,11 @@ const pool = mysql.createPool({
   port: parseInt(process.env.DB_PORT, 10) || 3306,
   waitForConnections: true,
   connectionLimit: parseInt(process.env.DB_CONNECTION_LIMIT, 10) || 10,
-  queueLimit: parseInt(process.env.DB_QUEUE_LIMIT, 10) || 0,
+  queueLimit: (() => {
+    const limit = parseInt(process.env.DB_QUEUE_LIMIT, 10);
+    // mysql2 treats 0 as unlimited; fall back to a bounded queue instead.
+    return Number.isInteger(limit) && limit > 0 ? limit : 100;
+  })(),
   connectTimeout:
     parseInt(process.env.DB_CONNECT_TIMEOUT ?? process.env.DB_CONNECTION_TIMEOUT, 10) || 10000,
 });

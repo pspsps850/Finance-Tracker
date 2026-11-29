@@ -22,11 +22,11 @@ import { formatDate, formatMonth, currentMonthKey, dateKeyInTz, relativeDays, to
 import { formatMoney, percentOf } from '../lib/money.js'
 import { useResource } from '../lib/useResource.js'
 
-const INK = '#10231c'
-const CREDIT = '#1f6b4a'
-const DEBIT = '#a33a2b'
-const RULE = '#b9c9c0'
-const STAMP = '#3b4c8a'
+const INK = '#1a2a33'
+const CREDIT = '#166247'
+const DEBIT = '#a32f2b'
+const RULE = '#d8dfde'
+const STAMP = '#2b527d'
 
 function ChartTooltip({ active, payload, label, money = true }) {
   if (!active || !payload?.length) return null

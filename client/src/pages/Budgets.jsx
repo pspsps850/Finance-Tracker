@@ -32,12 +32,16 @@ function BudgetEditor({ budget, month, categories, budgets, onClose, onSaved }) 
 
   const options = categories
     .filter((category) => BUDGETABLE_CATEGORY_TYPES.includes(category.type))
-    .filter(
-      (category) =>
-        category.id === budget?.category_id ||
-        !budgets.some((item) => String(item.category_id) === String(category.id)),
-    )
-    .map((category) => ({ value: category.id, label: category.name }))
+    .map((category) => {
+      const alreadyBudgeted =
+        !budget && budgets.some((item) => String(item.category_id) === String(category.id))
+      return {
+        value: category.id,
+        label: alreadyBudgeted ? `${category.name} (already budgeted)` : category.name,
+        disabled: alreadyBudgeted,
+      }
+    })
+  const noneSelectable = !budget && options.every((option) => option.disabled)
 
   const submit = async (event) => {
     event.preventDefault()
@@ -74,7 +78,7 @@ function BudgetEditor({ budget, month, categories, budgets, onClose, onSaved }) 
           <Button variant="ghost" onClick={onClose} disabled={busy}>
             Cancel
           </Button>
-          <Button onClick={submit} loading={busy}>
+          <Button onClick={submit} loading={busy} disabled={noneSelectable}>
             {budget ? 'Save changes' : 'Set budget'}
           </Button>
         </>
@@ -91,7 +95,16 @@ function BudgetEditor({ budget, month, categories, budgets, onClose, onSaved }) 
             />
           </Field>
         )}
-        <Field label="Category" htmlFor="budget-category" error={errors.category_id}>
+        <Field
+          label="Category"
+          htmlFor="budget-category"
+          error={errors.category_id}
+          hint={
+            noneSelectable
+              ? 'Every category already has a budget this month. Add a category or remove a budget first.'
+              : undefined
+          }
+        >
           <Select
             id="budget-category"
             value={form.category_id}

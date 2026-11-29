@@ -10,11 +10,21 @@ function hashToken(token) {
   return createHash('sha256').update(token).digest('hex');
 }
 
+const DEV_ENVIRONMENTS = new Set(['development', 'test']);
+
+function isSecureCookieEnvironment() {
+  const explicit = process.env.COOKIE_SECURE;
+  if (explicit === 'true') return true;
+  if (explicit === 'false') return false;
+  const nodeEnv = process.env.NODE_ENV;
+  return Boolean(nodeEnv) && !DEV_ENVIRONMENTS.has(nodeEnv);
+}
+
 function cookieOptions() {
   return {
     httpOnly: true,
     sameSite: 'lax',
-    secure: process.env.NODE_ENV === 'production',
+    secure: isSecureCookieEnvironment(),
     path: '/',
     maxAge: TTL_MS,
   };

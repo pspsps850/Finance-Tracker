@@ -10,6 +10,18 @@ export function validateAccount(values) {
   if (parseMoney(values.opening_balance) === null) {
     errors.opening_balance = 'Enter a valid amount.'
   }
+  if (values.type === 'asset' && required(values.rate)) {
+    const rate = Number(values.rate)
+    if (!Number.isFinite(rate) || rate < 0 || rate > 100) {
+      errors.rate = 'Enter a rate from 0 to 100.'
+    }
+  }
+  if (values.type === 'liability' && required(values.limit)) {
+    const limit = parseMoney(values.limit)
+    if (limit === null || limit <= 0) {
+      errors.limit = 'Set a limit greater than zero.'
+    }
+  }
   return errors
 }
 
@@ -71,11 +83,28 @@ export function validateDebt(values) {
   return errors
 }
 
+export function validatePayment(values) {
+  const errors = {}
+  if (parseMoney(values.amount) === null || parseMoney(values.amount) <= 0) {
+    errors.amount = 'Enter an amount greater than zero.'
+  }
+  if (!required(values.from_account_id)) errors.from_account_id = 'Choose an account to pay from.'
+  return errors
+}
+
 export function validateOtp(code) {
   if (!/^\d{6}$/.test(String(code ?? '').trim())) {
     return { code: 'Enter the 6-digit code from the email.' }
   }
   return {}
+}
+
+export function validateResetPassword(values) {
+  const errors = {}
+  const password = String(values.password ?? '')
+  if (password.length < 8) errors.password = 'Use at least 8 characters.'
+  if (password !== values.confirm) errors.confirm = 'The passwords do not match.'
+  return errors
 }
 
 export function hasErrors(errors) {

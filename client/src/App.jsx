@@ -9,10 +9,12 @@ import { Accounts } from './pages/Accounts.jsx'
 import { Budgets } from './pages/Budgets.jsx'
 import { Categories } from './pages/Categories.jsx'
 import { Debts } from './pages/Debts.jsx'
+import { ForgotPassword } from './pages/ForgotPassword.jsx'
 import { Goals } from './pages/Goals.jsx'
 import { Login } from './pages/Login.jsx'
 import { NotFound } from './pages/NotFound.jsx'
 import { Register } from './pages/Register.jsx'
+import { ResetPassword } from './pages/ResetPassword.jsx'
 import { Subscriptions } from './pages/Subscriptions.jsx'
 import { Transactions } from './pages/Transactions.jsx'
 import { VerifyOtp } from './pages/VerifyOtp.jsx'
@@ -31,6 +33,8 @@ export function App() {
               <Route path="/login" element={<Login />} />
               <Route path="/register" element={<Register />} />
               <Route path="/verify-otp" element={<VerifyOtp />} />
+              <Route path="/forgot-password" element={<ForgotPassword />} />
+              <Route path="/reset-password" element={<ResetPassword />} />
             </Route>
 
             <Route element={<RequireAuth />}>
