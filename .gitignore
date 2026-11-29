@@ -196,3 +196,11 @@ client/uploads/
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# Local-only project assets: kept on disk, not published to the public repo
+/db/
+/docs/superpowers/specs/
+/client/src/test/
+/server/test/
+/client/src/**/*.test.js
+/client/src/**/*.test.jsx
