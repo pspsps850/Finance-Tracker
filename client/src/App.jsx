@@ -5,6 +5,7 @@ import { PublicOnly, RequireAuth } from './auth/RequireAuth.jsx'
 import { AppLayout } from './components/AppLayout.jsx'
 import { SplashScreen } from './components/Loading.jsx'
 import { ToastProvider } from './components/Toast.jsx'
+import { ThemeProvider } from './theme/ThemeContext.jsx'
 import { Accounts } from './pages/Accounts.jsx'
 import { Budgets } from './pages/Budgets.jsx'
 import { Categories } from './pages/Categories.jsx'
@@ -23,33 +24,35 @@ const Dashboard = lazy(() =>
 
 export function App() {
   return (
-    <AuthProvider>
-      <ToastProvider>
-        <Suspense fallback={<SplashScreen />}>
-          <Routes>
-            <Route element={<PublicOnly />}>
-              <Route path="/login" element={<Login />} />
-              <Route path="/register" element={<Register />} />
-              <Route path="/verify-otp" element={<VerifyOtp />} />
-            </Route>
-
-            <Route element={<RequireAuth />}>
-              <Route element={<AppLayout />}>
-                <Route index element={<Dashboard />} />
-                <Route path="/transactions" element={<Transactions />} />
-                <Route path="/accounts" element={<Accounts />} />
-                <Route path="/categories" element={<Categories />} />
-                <Route path="/budgets" element={<Budgets />} />
-                <Route path="/goals" element={<Goals />} />
-                <Route path="/debts" element={<Debts />} />
-                <Route path="/subscriptions" element={<Subscriptions />} />
+    <ThemeProvider>
+      <AuthProvider>
+        <ToastProvider>
+          <Suspense fallback={<SplashScreen />}>
+            <Routes>
+              <Route element={<PublicOnly />}>
+                <Route path="/login" element={<Login />} />
+                <Route path="/register" element={<Register />} />
+                <Route path="/verify-otp" element={<VerifyOtp />} />
               </Route>
-            </Route>
 
-            <Route path="*" element={<NotFound />} />
-          </Routes>
-        </Suspense>
-      </ToastProvider>
-    </AuthProvider>
+              <Route element={<RequireAuth />}>
+                <Route element={<AppLayout />}>
+                  <Route index element={<Dashboard />} />
+                  <Route path="/transactions" element={<Transactions />} />
+                  <Route path="/accounts" element={<Accounts />} />
+                  <Route path="/categories" element={<Categories />} />
+                  <Route path="/budgets" element={<Budgets />} />
+                  <Route path="/goals" element={<Goals />} />
+                  <Route path="/debts" element={<Debts />} />
+                  <Route path="/subscriptions" element={<Subscriptions />} />
+                </Route>
+              </Route>
+
+              <Route path="*" element={<NotFound />} />
+            </Routes>
+          </Suspense>
+        </ToastProvider>
+      </AuthProvider>
+    </ThemeProvider>
   )
 }
