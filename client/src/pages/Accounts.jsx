@@ -181,9 +181,18 @@ function AccountEditor({ account, onClose, onSaved }) {
   )
 }
 
+function remainingLimit(account, debtBalances) {
+  if (account.limit_cents == null) return null
+  if (!debtBalances.has(account.id)) return account.limit_cents
+  return account.limit_cents - debtBalances.get(account.id)
+}
+
 export function Accounts() {
   const notify = useToast()
-  const { data, loading, error, reload } = useResource(() => api.accounts.list(), [])
+  const { data, loading, error, reload } = useResource(async () => {
+    const [accounts, debts] = await Promise.all([api.accounts.list(), api.debts.list()])
+    return { accounts, debts }
+  }, [])
   const [editor, setEditor] = useState(null)
   const [pendingDelete, setPendingDelete] = useState(null)
   const [deleting, setDeleting] = useState(false)
@@ -239,10 +248,23 @@ export function Accounts() {
     )
   }
 
-  const assets = data.filter((account) => account.type === 'asset')
-  const liabilities = data.filter((account) => account.type === 'liability')
+  const { accounts, debts } = data
+  const debtBalances = new Map()
+  for (const debt of debts) {
+    if (debt.deleted_at || !debt.account_id) continue
+    debtBalances.set(
+      debt.account_id,
+      (debtBalances.get(debt.account_id) ?? 0) + debt.current_balance_cents,
+    )
+  }
+
+  const assets = accounts.filter((account) => account.type === 'asset')
+  const liabilities = accounts.filter((account) => account.type === 'liability')
   const totalAssets = assets.reduce((total, account) => total + account.balance_cents, 0)
-  const totalOwed = liabilities.reduce((total, account) => total + account.balance_cents, 0)
+  const totalOwed = debts.reduce(
+    (total, debt) => total + (debt.deleted_at ? 0 : debt.current_balance_cents),
+    0,
+  )
 
   return (
     <div className="page">
@@ -277,7 +299,7 @@ export function Accounts() {
         </div>
       </div>
 
-      {data.length === 0 ? (
+      {accounts.length === 0 ? (
         <Card>
           <EmptyState
             icon="wallet"
@@ -296,7 +318,9 @@ export function Accounts() {
           <section key={group.key} className="account-section">
             <h2 className="section-title">{group.title}</h2>
             <div className="account-grid">
-              {group.items.map((account) => (
+              {group.items.map((account) => {
+                const remaining = remainingLimit(account, debtBalances)
+                return (
                 <article
                   key={account.id}
                   className={`account-card ${account.is_active ? '' : 'is-archived'}`.trim()}
@@ -319,9 +343,7 @@ export function Accounts() {
                       </p>
                       <p className="account-card__label account-card__label--sub">Remaining limit</p>
                       <p className="account-card__balance account-card__balance--sub">
-                        {account.limit_cents != null
-                          ? <Money value={account.limit_cents - account.balance_cents} />
-                          : '—'}
+                        {remaining != null ? <Money value={remaining} /> : '—'}
                       </p>
                     </>
                   ) : (
@@ -344,7 +366,8 @@ export function Accounts() {
                     </Button>
                   </div>
                 </article>
-              ))}
+                )
+              })}
             </div>
           </section>
         ) : null,

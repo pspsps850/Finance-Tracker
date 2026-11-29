@@ -139,6 +139,7 @@ export const api = {
     create: (body) => request('POST', '/debts', { body }),
     update: (id, body) => request('PATCH', `/debts/${id}`, { body }),
     remove: (id) => request('DELETE', `/debts/${id}`),
+    pay: (id, body) => request('POST', `/debts/${id}/payments`, { body }),
   },
 
   subscriptions: {

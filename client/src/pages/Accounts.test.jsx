@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { render, screen, within } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { api } from '../api.js'
 import { ToastProvider } from '../components/Toast.jsx'
@@ -33,8 +33,18 @@ const accounts = [
   },
 ]
 
-function renderAccounts() {
+const debts = [
+  {
+    id: 1,
+    name: 'Card balance',
+    account_id: 2,
+    current_balance_cents: 2000000,
+  },
+]
+
+function renderAccounts(debtRows = debts) {
   vi.spyOn(api.accounts, 'list').mockResolvedValue(accounts)
+  vi.spyOn(api.debts, 'list').mockResolvedValue(debtRows)
   const createSpy = vi.spyOn(api.accounts, 'create').mockResolvedValue({ id: 3 })
   const updateSpy = vi.spyOn(api.accounts, 'update').mockResolvedValue({ id: 1 })
   render(
@@ -101,6 +111,12 @@ describe('account interest settings', () => {
 describe('account credit limits', () => {
   afterEach(() => vi.restoreAllMocks())
 
+  it('shows total owed from tracked debts, not ledger balances', async () => {
+    renderAccounts()
+    const label = await screen.findByText('Total owed')
+    expect(label.parentElement.textContent).toContain('₱20,000.00')
+  })
+
   it('shows total and remaining limit on a liability card', async () => {
     renderAccounts()
     const card = (await screen.findByText('Credit Card')).closest('article')
@@ -108,9 +124,33 @@ describe('account credit limits', () => {
     expect(within(card).getByText('Total limit')).toBeTruthy()
     expect(within(card).getByText('₱50,000.00')).toBeTruthy()
     expect(within(card).getByText('Remaining limit')).toBeTruthy()
-    expect(within(card).getByText('₱37,500.00')).toBeTruthy()
+    expect(within(card).getByText('₱30,000.00')).toBeTruthy()
     expect(within(card).queryByText('Outstanding')).toBeNull()
     expect(within(card).queryByText('Balance')).toBeNull()
+  })
+
+  it('shows the full limit as remaining when no debts are linked', async () => {
+    renderAccounts([])
+    const card = (await screen.findByText('Credit Card')).closest('article')
+
+    expect(within(card).getAllByText('₱50,000.00')).toHaveLength(2)
+  })
+
+  it('recomputes the remaining limit after another debt is linked', async () => {
+    const user = userEvent.setup()
+    const linkedDebts = [{ ...debts[0] }]
+    renderAccounts(linkedDebts)
+    const card = (await screen.findByText('Credit Card')).closest('article')
+    expect(within(card).getByText('₱30,000.00')).toBeTruthy()
+
+    linkedDebts.push({ id: 2, name: 'New card balance', account_id: 2, current_balance_cents: 500000 })
+    await openEditor(user, 'Credit Card')
+    await user.click(screen.getByRole('button', { name: 'Save changes' }))
+
+    await waitFor(() => {
+      const updated = screen.getByText('Credit Card').closest('article')
+      expect(within(updated).getByText('₱25,000.00')).toBeTruthy()
+    })
   })
 
   it('prefills and submits the credit limit when editing a liability', async () => {

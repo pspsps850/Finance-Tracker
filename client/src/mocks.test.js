@@ -183,3 +183,104 @@ describe('demo backend', () => {
     expect(stored).toMatchObject({ interest_rate_bps: 500, accrual_frequency: 'monthly' })
   })
 })
+
+describe('demo debt payments', () => {
+  beforeEach(() => {
+    resetDemo()
+  })
+
+  async function linkedDebt() {
+    await login()
+    return (await mockRequest('GET', '/debts')).find((debt) => debt.account_id)
+  }
+
+  it('posts two transfer legs and reduces the linked debt balance', async () => {
+    const debt = await linkedDebt()
+    const amount = 10000
+
+    const result = await mockRequest('POST', `/debts/${debt.id}/payments`, {
+      amount_cents: amount,
+      from_account_id: 1,
+      occurred_at: new Date().toISOString().slice(0, 10),
+    })
+
+    expect(result.legs).toHaveLength(2)
+    expect(result.legs[0].amount_cents).toBe(-amount)
+    expect(result.legs[1].amount_cents).toBe(amount)
+    expect(result.legs[0].transfer_group_id).toBe(result.legs[1].transfer_group_id)
+    expect(result.legs[0].category_id).toBe(result.legs[1].category_id)
+
+    const updated = (await mockRequest('GET', '/debts')).find((item) => item.id === debt.id)
+    expect(updated.current_balance_cents).toBe(debt.current_balance_cents - amount)
+  })
+
+  it('lists payment legs in the transaction ledger', async () => {
+    const debt = await linkedDebt()
+    const payment = await mockRequest('POST', `/debts/${debt.id}/payments`, {
+      amount_cents: 10000,
+      from_account_id: 1,
+      occurred_at: new Date().toISOString().slice(0, 10),
+    })
+
+    const list = await mockRequest('GET', '/transactions?page_size=100')
+    const groupId = payment.legs[0].transfer_group_id
+    const legs = list.items.filter((item) => item.transfer_group_id === groupId)
+
+    expect(legs).toHaveLength(2)
+    expect(legs.map((leg) => leg.amount_cents).sort()).toEqual([-10000, 10000])
+    expect(legs.every((leg) => leg.category_name === 'Debt payment')).toBe(true)
+    expect(legs.every((leg) => leg.is_debt_payment === true)).toBe(true)
+  })
+
+  it('rejects overpayment, a non-asset source, and a non-positive amount', async () => {
+    const debt = await linkedDebt()
+    const path = `/debts/${debt.id}/payments`
+
+    await expect(mockRequest('POST', path, {
+      amount_cents: debt.current_balance_cents + 1,
+      from_account_id: 1,
+    })).rejects.toMatchObject({ status: 400, fields: expect.objectContaining({ amount_cents: expect.any(String) }) })
+
+    await expect(mockRequest('POST', path, {
+      amount_cents: 100,
+      from_account_id: 3,
+    })).rejects.toMatchObject({ status: 400 })
+
+    await expect(mockRequest('POST', path, {
+      amount_cents: 0,
+      from_account_id: 1,
+    })).rejects.toMatchObject({ status: 400 })
+  })
+
+  it('blocks deleting a debt while it has an active payment', async () => {
+    const debt = await linkedDebt()
+    const payment = await mockRequest('POST', `/debts/${debt.id}/payments`, {
+      amount_cents: 10000,
+      from_account_id: 1,
+    })
+
+    await expect(mockRequest('DELETE', `/debts/${debt.id}`)).rejects.toMatchObject({
+      status: 409,
+      code: 'debt_in_use',
+    })
+
+    await mockRequest('DELETE', `/transactions/${payment.legs[0].id}`)
+    expect(await mockRequest('DELETE', `/debts/${debt.id}`)).toBeNull()
+  })
+
+  it('restores the debt and removes both legs when a payment leg is deleted', async () => {
+    const debt = await linkedDebt()
+    const payment = await mockRequest('POST', `/debts/${debt.id}/payments`, {
+      amount_cents: 10000,
+      from_account_id: 1,
+    })
+
+    await mockRequest('DELETE', `/transactions/${payment.legs[0].id}`)
+
+    const restored = (await mockRequest('GET', '/debts')).find((item) => item.id === debt.id)
+    expect(restored.current_balance_cents).toBe(debt.current_balance_cents)
+    await expect(mockRequest('DELETE', `/transactions/${payment.legs[0].id}`)).rejects.toMatchObject({
+      status: 404,
+    })
+  })
+})

@@ -1,9 +1,16 @@
+import { randomUUID } from 'node:crypto';
 import express from 'express';
 import { z } from 'zod';
 import { db } from '../db/pool.js';
+import { toMysqlDateTime } from '../lib/dates.js';
 import { AppError } from '../middleware/error.js';
 import { requireAuth } from '../middleware/requireAuth.js';
 import { validate } from '../middleware/validate.js';
+import {
+  SELECT_TRANSACTION,
+  resolveDebtPaymentCategory,
+  toTransaction,
+} from './transactions.js';
 
 const MAX_CENTS = 1e15;
 const MAX_RATE_BPS = 1_000_000;
@@ -69,6 +76,22 @@ const updateSchema = z
     message: 'Nothing to update.',
   });
 
+const occurredAtSchema = z
+  .string()
+  .trim()
+  .min(1, 'Choose when it happened.')
+  .refine((value) => toMysqlDateTime(value) !== null, 'Enter a valid date and time.');
+
+const paymentRequestSchema = z.object({
+  amount_cents: z
+    .number()
+    .int('Use whole cents.')
+    .positive('Enter an amount greater than zero.')
+    .max(MAX_CENTS, 'That amount is too large.'),
+  from_account_id: idSchema,
+  occurred_at: occurredAtSchema.optional(),
+});
+
 const SELECT_DEBT = `
   SELECT id, user_id, name, account_id, principal_cents, current_balance_cents,
          interest_rate_bps, minimum_payment_cents, due_day, created_at, deleted_at
@@ -124,6 +147,30 @@ async function requireAccount(id, userId) {
   }
 }
 
+async function requireActiveAccount(id, userId, type, field) {
+  const [rows] = await db.execute(
+    `SELECT id FROM accounts
+      WHERE id = ? AND user_id = ? AND type = ? AND is_active = 1 AND deleted_at IS NULL LIMIT 1`,
+    [id, userId, type],
+  );
+
+  if (!rows.length) {
+    throw new AppError(400, 'invalid_input', `Choose an active ${type} account.`, {
+      [field]: `Choose an active ${type} account.`,
+    });
+  }
+}
+
+async function requirePayableDebtAccount(debt, userId) {
+  if (debt.account_id === null) {
+    throw new AppError(400, 'invalid_input', 'Link this debt to an active liability account.', {
+      account_id: 'Link this debt to an active liability account.',
+    });
+  }
+
+  await requireActiveAccount(debt.account_id, userId, 'liability', 'account_id');
+}
+
 const router = express.Router();
 
 router.use(requireAuth);
@@ -163,6 +210,109 @@ router.post('/', validate(createSchema), async (req, res) => {
   );
 
   res.status(201).json(await findDebt(result.insertId, req.user.id));
+});
+
+router.post('/:id/payments', validate(paymentRequestSchema), async (req, res) => {
+  const id = parseId(req.params.id);
+  if (!id) throw new AppError(404, 'not_found', 'Debt not found.');
+
+  const debt = await findDebt(id, req.user.id);
+  if (!debt) throw new AppError(404, 'not_found', 'Debt not found.');
+
+  await requirePayableDebtAccount(debt, req.user.id);
+  await requireActiveAccount(req.body.from_account_id, req.user.id, 'asset', 'from_account_id');
+
+  const amountCents = req.body.amount_cents;
+  if (amountCents > debt.current_balance_cents) {
+    throw new AppError(400, 'invalid_input', 'Payment cannot exceed the remaining balance.', {
+      amount_cents: 'Payment cannot exceed the remaining balance.',
+    });
+  }
+
+  const transferGroupId = randomUUID();
+  const occurredAt = toMysqlDateTime(req.body.occurred_at ?? new Date());
+  const currency = req.user.base_currency || 'PHP';
+  const connection = await db.getConnection();
+
+  try {
+    await connection.beginTransaction();
+
+    const categoryId = await resolveDebtPaymentCategory(req.user.id, connection);
+    const [accounts] = await connection.execute(
+      'SELECT id, name FROM accounts WHERE user_id = ? AND id IN (?, ?)',
+      [req.user.id, req.body.from_account_id, debt.account_id],
+    );
+    const sourceName =
+      accounts.find((account) => account.id === req.body.from_account_id)?.name ?? 'account';
+
+    await connection.execute(
+      `INSERT INTO transactions
+         (user_id, account_id, category_id, amount_cents, currency, occurred_at, description, transfer_group_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        req.user.id,
+        req.body.from_account_id,
+        categoryId,
+        -amountCents,
+        currency,
+        occurredAt,
+        `Debt payment to ${debt.name}`,
+        transferGroupId,
+      ],
+    );
+
+    await connection.execute(
+      `INSERT INTO transactions
+         (user_id, account_id, category_id, amount_cents, currency, occurred_at, description, transfer_group_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        req.user.id,
+        debt.account_id,
+        categoryId,
+        amountCents,
+        currency,
+        occurredAt,
+        `Debt payment from ${sourceName}`,
+        transferGroupId,
+      ],
+    );
+
+    await connection.execute(
+      `INSERT INTO debt_payments
+         (user_id, debt_id, amount_cents, transfer_group_id, occurred_at)
+       VALUES (?, ?, ?, ?, ?)`,
+      [req.user.id, id, amountCents, transferGroupId, occurredAt],
+    );
+
+    await connection.execute(
+      `UPDATE debts SET current_balance_cents = current_balance_cents - ?
+        WHERE id = ? AND user_id = ? AND deleted_at IS NULL`,
+      [amountCents, id, req.user.id],
+    );
+
+    const [legs] = await connection.execute(
+      `${SELECT_TRANSACTION}
+        WHERE t.transfer_group_id = ? AND t.user_id = ?
+        ORDER BY t.id`,
+      [transferGroupId, req.user.id],
+    );
+
+    await connection.commit();
+
+    res.status(201).json({
+      debt: await findDebt(id, req.user.id),
+      legs: legs.map(toTransaction),
+    });
+  } catch (error) {
+    try {
+      await connection.rollback();
+    } catch {
+      // Preserve the original error.
+    }
+    throw error;
+  } finally {
+    connection.release();
+  }
 });
 
 router.patch('/:id', validate(updateSchema), async (req, res) => {
@@ -208,6 +358,19 @@ router.delete('/:id', async (req, res) => {
 
   const debt = await findDebt(id, req.user.id);
   if (!debt) throw new AppError(404, 'not_found', 'Debt not found.');
+
+  const [payments] = await db.execute(
+    'SELECT id FROM debt_payments WHERE debt_id = ? AND user_id = ? AND deleted_at IS NULL LIMIT 1',
+    [id, req.user.id],
+  );
+
+  if (payments.length) {
+    throw new AppError(
+      409,
+      'debt_in_use',
+      'Reverse the debt payments before deleting this debt.',
+    );
+  }
 
   await db.execute('UPDATE debts SET deleted_at = NOW() WHERE id = ? AND user_id = ?', [
     id,

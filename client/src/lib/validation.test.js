@@ -4,6 +4,7 @@ import {
   validateAccount,
   validateBudget,
   validateOtp,
+  validatePayment,
   validateSubscription,
   validateTransaction,
 } from './validation.js'
@@ -76,6 +77,26 @@ describe('validateSubscription', () => {
   it('requires a billing cycle', () => {
     const errors = validateSubscription({ ...base, billing_cycle: '' })
     expect(errors.billing_cycle).toBe('Choose a billing cycle.')
+    expect(hasErrors(errors)).toBe(true)
+  })
+})
+
+describe('validatePayment', () => {
+  it('accepts a positive amount and a source account', () => {
+    expect(validatePayment({ amount: '250.00', from_account_id: '1' })).toEqual({})
+  })
+
+  it('rejects missing, zero, negative and invalid amounts', () => {
+    for (const amount of ['', '0', '-1', 'abc']) {
+      expect(validatePayment({ amount, from_account_id: '1' }).amount).toBe(
+        'Enter an amount greater than zero.',
+      )
+    }
+  })
+
+  it('requires a source account', () => {
+    const errors = validatePayment({ amount: '250.00', from_account_id: '' })
+    expect(errors.from_account_id).toBe('Choose an account to pay from.')
     expect(hasErrors(errors)).toBe(true)
   })
 })

@@ -74,10 +74,13 @@ const transferSchema = z
     path: ['to_account_id'],
   });
 
-const SELECT_TRANSACTION = `
+export const SELECT_TRANSACTION = `
   SELECT t.id, t.user_id, t.account_id, t.category_id, t.amount_cents, t.currency,
          t.occurred_at, t.description, t.transfer_group_id, t.parent_transaction_id,
          t.created_at, t.deleted_at,
+         EXISTS (SELECT 1 FROM debt_payments dp
+                  WHERE dp.transfer_group_id = t.transfer_group_id AND dp.deleted_at IS NULL)
+           AS is_debt_payment,
          a.name AS account_name, a.type AS account_type,
          c.name AS category_name, c.color AS category_color, c.type AS category_type
     FROM transactions t
@@ -90,7 +93,7 @@ function parseId(value) {
   return Number.isInteger(id) && id > 0 ? id : null;
 }
 
-function toTransaction(row) {
+export function toTransaction(row) {
   return {
     id: row.id,
     user_id: row.user_id,
@@ -104,6 +107,7 @@ function toTransaction(row) {
     parent_transaction_id: row.parent_transaction_id,
     created_at: row.created_at,
     deleted_at: row.deleted_at,
+    is_debt_payment: Boolean(row.is_debt_payment),
     account_name: row.account_name,
     account_type: row.account_type,
     category_name: row.category_name ?? null,
@@ -150,9 +154,10 @@ async function requireCategory(id, userId, field = 'category_id') {
 }
 
 const TRANSFER_CATEGORY_NAME = 'Transfer';
+const DEBT_PAYMENT_CATEGORY_NAME = 'Debt payment';
 const TRANSFER_CATEGORY_COLOR = '#4f6b57';
 
-async function resolveTransferCategory(userId, executor) {
+export async function resolveTransferCategory(userId, executor) {
   const findExisting = async () => {
     const [rows] = await executor.execute(
       `SELECT id FROM categories
@@ -187,6 +192,42 @@ async function resolveTransferCategory(userId, executor) {
   }
 
   throw new AppError(500, 'category_unavailable', 'Could not assign a transfer category.');
+}
+
+export async function resolveDebtPaymentCategory(userId, executor) {
+  const findExisting = async () => {
+    const [rows] = await executor.execute(
+      `SELECT id FROM categories
+        WHERE user_id = ? AND type = 'transfer' AND name = ? AND deleted_at IS NULL
+        ORDER BY id ASC LIMIT 1`,
+      [userId, DEBT_PAYMENT_CATEGORY_NAME],
+    );
+
+    return rows[0]?.id ?? null;
+  };
+
+  const existing = await findExisting();
+  if (existing) return existing;
+
+  let name = DEBT_PAYMENT_CATEGORY_NAME;
+
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    try {
+      const [result] = await executor.execute(
+        `INSERT INTO categories (user_id, name, type, parent_id, color, is_active)
+         VALUES (?, ?, 'transfer', NULL, ?, 1)`,
+        [userId, name, TRANSFER_CATEGORY_COLOR],
+      );
+      return result.insertId;
+    } catch (error) {
+      if (error.code !== 'ER_DUP_ENTRY') throw error;
+      const raced = await findExisting();
+      if (raced) return raced;
+      name = `${DEBT_PAYMENT_CATEGORY_NAME} (${attempt + 1})`;
+    }
+  }
+
+  throw new AppError(500, 'category_unavailable', 'Could not assign a debt payment category.');
 }
 
 function queryText(value, field) {
@@ -406,7 +447,51 @@ router.delete('/:id', async (req, res) => {
   const transaction = await findTransaction(id, req.user.id);
   if (!transaction) throw new AppError(404, 'not_found', 'Transaction not found.');
 
+  let payment = null;
   if (transaction.transfer_group_id) {
+    const [rows] = await db.execute(
+      `SELECT id, debt_id, amount_cents
+         FROM debt_payments
+        WHERE transfer_group_id = ? AND user_id = ? AND deleted_at IS NULL
+        LIMIT 1`,
+      [transaction.transfer_group_id, req.user.id],
+    );
+    payment = rows[0] ?? null;
+  }
+
+  if (payment) {
+    const connection = await db.getConnection();
+
+    try {
+      await connection.beginTransaction();
+
+      await connection.execute(
+        'UPDATE transactions SET deleted_at = NOW() WHERE transfer_group_id = ? AND user_id = ? AND deleted_at IS NULL',
+        [transaction.transfer_group_id, req.user.id],
+      );
+      await connection.execute(
+        'UPDATE debt_payments SET deleted_at = NOW() WHERE id = ? AND user_id = ? AND deleted_at IS NULL',
+        [payment.id, req.user.id],
+      );
+      await connection.execute(
+        `UPDATE debts
+            SET current_balance_cents = LEAST(principal_cents, current_balance_cents + ?)
+          WHERE id = ? AND user_id = ? AND deleted_at IS NULL`,
+        [Number(payment.amount_cents), payment.debt_id, req.user.id],
+      );
+
+      await connection.commit();
+    } catch (error) {
+      try {
+        await connection.rollback();
+      } catch {
+        // Preserve the original error.
+      }
+      throw error;
+    } finally {
+      connection.release();
+    }
+  } else if (transaction.transfer_group_id) {
     await db.execute(
       'UPDATE transactions SET deleted_at = NOW() WHERE transfer_group_id = ? AND user_id = ? AND deleted_at IS NULL',
       [transaction.transfer_group_id, req.user.id],

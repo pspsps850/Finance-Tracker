@@ -54,6 +54,34 @@ function resolveTransferCategory(state, user) {
   return category.id
 }
 
+function resolveDebtPaymentCategory(state, user) {
+  const existing = state.categories.find(
+    (category) => category.user_id === user.id && !category.deleted_at
+      && category.type === 'transfer' && category.name === 'Debt payment',
+  )
+  if (existing) return existing.id
+
+  let name = 'Debt payment'
+  let suffix = 1
+  while (state.categories.some((category) => category.user_id === user.id && category.name === name)) {
+    name = `Debt payment (${suffix++})`
+  }
+
+  const category = {
+    id: nextId(state.categories),
+    user_id: user.id,
+    name,
+    type: 'transfer',
+    parent_id: null,
+    color: '#6b7280',
+    is_active: 1,
+    created_at: new Date().toISOString(),
+    deleted_at: null,
+  }
+  state.categories.push(category)
+  return category.id
+}
+
 function seed() {
   const now = new Date().toISOString()
   const today = todayKey()
@@ -317,7 +345,7 @@ function seed() {
       id: 2,
       user_id: 1,
       name: 'SSS salary loan',
-      account_id: null,
+      account_id: 3,
       principal_cents: 4500000,
       current_balance_cents: 2800000,
       interest_rate_bps: 1000,
@@ -414,6 +442,7 @@ function seed() {
     goals,
     goal_allocations: goalAllocations,
     debts,
+    debt_payments: [],
     subscriptions,
   }
 }
@@ -423,7 +452,13 @@ function load() {
   if (raw) {
     try {
       const state = JSON.parse(raw)
-      if (accrueInterest(state)) save(state)
+      let changed = false
+      if (!Array.isArray(state.debt_payments)) {
+        state.debt_payments = []
+        changed = true
+      }
+      if (accrueInterest(state)) changed = true
+      if (changed) save(state)
       return state
     } catch {
       localStorage.removeItem(STORE_KEY)
@@ -562,8 +597,12 @@ function netWorth(state, cutoff = null) {
 function enrichTransaction(state, tx) {
   const account = state.accounts.find((item) => item.id === tx.account_id)
   const category = state.categories.find((item) => item.id === tx.category_id)
+  const isDebtPayment = Boolean(tx.transfer_group_id && state.debt_payments?.some(
+    (item) => item.transfer_group_id === tx.transfer_group_id && !item.deleted_at,
+  ))
   return {
     ...tx,
+    is_debt_payment: isDebtPayment,
     account_name: account?.name ?? 'Unknown account',
     account_type: account?.type ?? 'asset',
     category_name: category?.name ?? null,
@@ -1033,7 +1072,27 @@ async function route(method, path, body) {
       const tx = state.transactions.find((item) => item.id === numericId && item.user_id === user.id && !item.deleted_at)
       if (!tx) fail(404, 'not_found', 'Transaction not found.')
       const stamp = new Date().toISOString()
-      if (tx.transfer_group_id) {
+      const payment = tx.transfer_group_id
+        ? state.debt_payments.find(
+          (item) => item.transfer_group_id === tx.transfer_group_id
+            && item.user_id === user.id && !item.deleted_at,
+        )
+        : null
+      if (payment) {
+        for (const leg of state.transactions.filter((item) => item.transfer_group_id === tx.transfer_group_id)) {
+          leg.deleted_at = stamp
+        }
+        payment.deleted_at = stamp
+        const debt = state.debts.find(
+          (item) => item.id === payment.debt_id && item.user_id === user.id && !item.deleted_at,
+        )
+        if (debt) {
+          debt.current_balance_cents = Math.min(
+            debt.principal_cents,
+            debt.current_balance_cents + payment.amount_cents,
+          )
+        }
+      } else if (tx.transfer_group_id) {
         for (const leg of state.transactions.filter((item) => item.transfer_group_id === tx.transfer_group_id)) {
           leg.deleted_at = stamp
         }
@@ -1202,6 +1261,92 @@ async function route(method, path, body) {
   }
 
   if (resource === 'debts') {
+    if (method === 'POST' && sub === 'payments') {
+      const debt = state.debts.find(
+        (item) => item.id === numericId && item.user_id === user.id && !item.deleted_at,
+      )
+      if (!debt) fail(404, 'not_found', 'Debt not found.')
+      const to = state.accounts.find(
+        (item) => item.id === debt.account_id && item.user_id === user.id
+          && item.type === 'liability' && item.is_active && !item.deleted_at,
+      )
+      if (!to) {
+        fail(400, 'invalid_debt_account', 'Link this debt to an active liability account first.', {
+          account_id: 'Link this debt to an active liability account first.',
+        })
+      }
+
+      const fromId = Number(bodyValue(body, 'from_account_id'))
+      const from = state.accounts.find(
+        (item) => item.id === fromId && item.user_id === user.id
+          && item.type === 'asset' && item.is_active && !item.deleted_at,
+      )
+      if (!from) {
+        fail(400, 'invalid_source', 'Choose an active asset account.', {
+          from_account_id: 'Choose an active asset account.',
+        })
+      }
+
+      const amount = Number(bodyValue(body, 'amount_cents'))
+      if (!Number.isInteger(amount) || amount <= 0) {
+        fail(400, 'invalid_amount', 'Enter an amount greater than zero.', {
+          amount_cents: 'Enter an amount greater than zero.',
+        })
+      }
+      if (amount > debt.current_balance_cents) {
+        fail(400, 'overpayment', 'The payment cannot exceed the current balance.', {
+          amount_cents: 'The payment cannot exceed the current balance.',
+        })
+      }
+
+      const rawDate = bodyValue(body, 'occurred_at', null)
+      const occurredAt = rawDate
+        ? (/^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? `${rawDate}T00:00:00+08:00` : rawDate)
+        : new Date().toISOString()
+      const group = globalThis.crypto?.randomUUID?.() ?? `transfer-${Date.now()}`
+      const now = new Date().toISOString()
+      const base = {
+        user_id: user.id,
+        category_id: resolveDebtPaymentCategory(state, user),
+        currency: 'PHP',
+        occurred_at: occurredAt,
+        transfer_group_id: group,
+        parent_transaction_id: null,
+        created_at: now,
+        deleted_at: null,
+      }
+      const legs = [
+        {
+          ...base,
+          id: nextId(state.transactions),
+          account_id: from.id,
+          amount_cents: -amount,
+          description: `Payment to ${to.name}`,
+        },
+        {
+          ...base,
+          id: nextId(state.transactions) + 1,
+          account_id: to.id,
+          amount_cents: amount,
+          description: `Payment from ${from.name}`,
+        },
+      ]
+      state.transactions.push(...legs)
+      state.debt_payments.push({
+        id: nextId(state.debt_payments),
+        user_id: user.id,
+        debt_id: debt.id,
+        amount_cents: amount,
+        transfer_group_id: group,
+        occurred_at: occurredAt,
+        created_at: now,
+        deleted_at: null,
+      })
+      debt.current_balance_cents = Math.max(0, debt.current_balance_cents - amount)
+      save(state)
+      return { debt, legs: legs.map((leg) => enrichTransaction(state, leg)) }
+    }
+
     if (method === 'GET') {
       return state.debts
         .filter((debt) => debt.user_id === user.id && !debt.deleted_at)
@@ -1242,6 +1387,12 @@ async function route(method, path, body) {
     if (method === 'DELETE') {
       const debt = state.debts.find((item) => item.id === numericId && item.user_id === user.id && !item.deleted_at)
       if (!debt) fail(404, 'not_found', 'Debt not found.')
+      const hasPayments = (state.debt_payments || []).some(
+        (item) => item.debt_id === debt.id && item.user_id === user.id && !item.deleted_at,
+      )
+      if (hasPayments) {
+        fail(409, 'debt_in_use', 'Reverse the debt payments before deleting this debt.')
+      }
       debt.deleted_at = new Date().toISOString()
       save(state)
       return null
