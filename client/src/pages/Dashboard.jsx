@@ -21,12 +21,8 @@ import { SkeletonStack } from '../components/Loading.jsx'
 import { formatDate, formatMonth, currentMonthKey, dateKeyInTz, relativeDays, todayKey } from '../lib/dates.js'
 import { formatMoney, percentOf } from '../lib/money.js'
 import { useResource } from '../lib/useResource.js'
-
-const INK = '#1a2a33'
-const CREDIT = '#166247'
-const DEBIT = '#a32f2b'
-const RULE = '#d8dfde'
-const STAMP = '#2b527d'
+import { useTheme } from '../theme/ThemeContext.jsx'
+import { chartPalette } from '../theme/palette.js'
 
 function ChartTooltip({ active, payload, label, money = true }) {
   if (!active || !payload?.length) return null
@@ -53,6 +49,8 @@ const monthTick = (month) => {
 
 export function Dashboard() {
   const month = currentMonthKey()
+  const { theme } = useTheme()
+  const { ink, credit, debit, rule, stamp } = chartPalette[theme] ?? chartPalette.light
   const { data, loading, error, reload } = useResource(async () => {
     const [summary, worth, cashflow, budgetRows] = await Promise.all([
       api.reports.summary(month),
@@ -217,21 +215,21 @@ export function Dashboard() {
               <AreaChart data={worth} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
                 <defs>
                   <linearGradient id="netWorthFill" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor={STAMP} stopOpacity={0.28} />
-                    <stop offset="100%" stopColor={STAMP} stopOpacity={0.02} />
+                    <stop offset="0%" stopColor={stamp} stopOpacity={0.28} />
+                    <stop offset="100%" stopColor={stamp} stopOpacity={0.02} />
                   </linearGradient>
                 </defs>
-                <CartesianGrid stroke={RULE} strokeDasharray="2 4" vertical={false} />
+                <CartesianGrid stroke={rule} strokeDasharray="2 4" vertical={false} />
                 <XAxis
                   dataKey="month"
                   tickFormatter={monthTick}
-                  tick={{ fill: INK, fontSize: 11, fontFamily: 'IBM Plex Mono' }}
+                  tick={{ fill: ink, fontSize: 11, fontFamily: 'IBM Plex Mono' }}
                   axisLine={false}
                   tickLine={false}
                 />
                 <YAxis
                   tickFormatter={(value) => formatMoney(value, { compact: true })}
-                  tick={{ fill: INK, fontSize: 11, fontFamily: 'IBM Plex Mono' }}
+                  tick={{ fill: ink, fontSize: 11, fontFamily: 'IBM Plex Mono' }}
                   axisLine={false}
                   tickLine={false}
                   width={64}
@@ -241,7 +239,7 @@ export function Dashboard() {
                   type="monotone"
                   dataKey="net_worth_cents"
                   name="Net worth"
-                  stroke={STAMP}
+                  stroke={stamp}
                   strokeWidth={2}
                   fill="url(#netWorthFill)"
                   isAnimationActive={false}
@@ -256,24 +254,24 @@ export function Dashboard() {
           <div className="chart">
             <ResponsiveContainer width="100%" height={230}>
               <BarChart data={cashflow} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
-                <CartesianGrid stroke={RULE} strokeDasharray="2 4" vertical={false} />
+                <CartesianGrid stroke={rule} strokeDasharray="2 4" vertical={false} />
                 <XAxis
                   dataKey="month"
                   tickFormatter={monthTick}
-                  tick={{ fill: INK, fontSize: 11, fontFamily: 'IBM Plex Mono' }}
+                  tick={{ fill: ink, fontSize: 11, fontFamily: 'IBM Plex Mono' }}
                   axisLine={false}
                   tickLine={false}
                 />
                 <YAxis
                   tickFormatter={(value) => formatMoney(value, { compact: true })}
-                  tick={{ fill: INK, fontSize: 11, fontFamily: 'IBM Plex Mono' }}
+                  tick={{ fill: ink, fontSize: 11, fontFamily: 'IBM Plex Mono' }}
                   axisLine={false}
                   tickLine={false}
                   width={58}
                 />
                 <Tooltip content={<ChartTooltip />} labelFormatter={formatMonth} />
-                <Bar dataKey="income_cents" name="Income" fill={CREDIT} radius={[2, 2, 0, 0]} isAnimationActive={false} />
-                <Bar dataKey="expense_cents" name="Spent" fill={DEBIT} radius={[2, 2, 0, 0]} isAnimationActive={false} />
+                <Bar dataKey="income_cents" name="Income" fill={credit} radius={[2, 2, 0, 0]} isAnimationActive={false} />
+                <Bar dataKey="expense_cents" name="Spent" fill={debit} radius={[2, 2, 0, 0]} isAnimationActive={false} />
               </BarChart>
             </ResponsiveContainer>
           </div>

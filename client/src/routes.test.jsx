@@ -26,6 +26,16 @@ const pages = [
 ]
 
 describe('signed-in routes', () => {
+  it('toggles dark mode from the sidebar', async () => {
+    const user = userEvent.setup()
+    renderSignedIn('/')
+
+    await user.click(await screen.findByRole('button', { name: 'Switch to dark mode' }))
+
+    expect(document.documentElement.dataset.theme).toBe('dark')
+    expect(localStorage.getItem('ft_theme')).toBe('dark')
+  })
+
   it.each(pages)('renders %s without crashing', async (path, heading) => {
     renderSignedIn(path)
     expect(await screen.findByRole('heading', { level: 1, name: heading })).toBeTruthy()
