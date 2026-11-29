@@ -92,6 +92,8 @@ export const api = {
   login: (body) => request('POST', '/auth/login', { body, silent401: true }),
   verifyOtp: (body) => request('POST', '/auth/verify-otp', { body }),
   resendOtp: (body) => request('POST', '/auth/resend-otp', { body }),
+  forgotPassword: (body) => request('POST', '/auth/forgot-password', { body }),
+  resetPassword: (body) => request('POST', '/auth/reset-password', { body }),
   logout: () => request('POST', '/auth/logout', { silent401: true }),
   me: () => request('GET', '/auth/me', { silent401: true }),
 
@@ -137,6 +139,7 @@ export const api = {
     create: (body) => request('POST', '/debts', { body }),
     update: (id, body) => request('PATCH', `/debts/${id}`, { body }),
     remove: (id) => request('DELETE', `/debts/${id}`),
+    pay: (id, body) => request('POST', `/debts/${id}/payments`, { body }),
   },
 
   subscriptions: {

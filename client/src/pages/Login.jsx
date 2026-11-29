@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Link, useLocation, useNavigate } from 'react-router-dom'
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { isMock } from '../api.js'
 import { useAuth } from '../auth/AuthContext.jsx'
 import { AuthShell } from '../components/AuthShell.jsx'
@@ -12,6 +12,7 @@ export function Login() {
   const { login } = useAuth()
   const navigate = useNavigate()
   const location = useLocation()
+  const [params] = useSearchParams()
   const [form, setForm] = useState({ email: '', password: '' })
   const [error, setError] = useState(null)
   const [busy, setBusy] = useState(false)
@@ -52,6 +53,10 @@ export function Login() {
         </p>
       }
     >
+      {params.get('reset') === '1' ? (
+        <p className="form-notice">Password updated. Sign in with your new password.</p>
+      ) : null}
+
       <form className="form" onSubmit={onSubmit} noValidate>
         <Field label="Email" htmlFor="login-email">
           <Input
@@ -75,6 +80,10 @@ export function Login() {
             required
           />
         </Field>
+
+        <p className="form-note">
+          <Link to="/forgot-password">Forgot password?</Link>
+        </p>
 
         <FormError>{error ? errorMessage(error) : null}</FormError>
 

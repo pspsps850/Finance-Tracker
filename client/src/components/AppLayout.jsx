@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from '../auth/AuthContext.jsx'
 import { Icon } from './Icon.jsx'
+import { ThemeToggle } from './ThemeToggle.jsx'
 
 const NAV_GROUPS = [
   {
@@ -113,6 +114,7 @@ export function AppLayout() {
               <small>{user?.email}</small>
             </span>
           </div>
+          <ThemeToggle className="rail__theme" />
           <button type="button" className="rail__logout" onClick={handleLogout}>
             <Icon name="logout" size={16} />
             <span>Sign out</span>
@@ -186,6 +188,7 @@ export function AppLayout() {
                 </NavLink>
               ))}
             </div>
+            <ThemeToggle className="sheet__theme" />
             <button type="button" className="btn btn--secondary btn--md sheet__logout" onClick={handleLogout}>
               <Icon name="logout" size={16} />
               Sign out

@@ -10,7 +10,11 @@ import { LoadingPage } from '../components/Loading.jsx'
 import { Modal } from '../components/Modal.jsx'
 import { PageHeader } from '../components/PageHeader.jsx'
 import { useToast } from '../components/Toast.jsx'
-import { CATEGORY_TYPES, CATEGORY_TYPE_LABELS } from '../lib/constants.js'
+import {
+  CATEGORY_TYPES,
+  CATEGORY_TYPE_LABELS,
+  CATEGORY_TYPE_OPTIONS,
+} from '../lib/constants.js'
 import { errorMessage, fieldErrors } from '../lib/errors.js'
 import { useResource } from '../lib/useResource.js'
 
@@ -19,7 +23,7 @@ function CategoryEditor({ category, categories, onClose, onSaved }) {
     name: category?.name ?? '',
     type: category?.type ?? 'needs',
     parent_id: category?.parent_id ? String(category.parent_id) : '',
-    color: category?.color ?? '#4f6b57',
+    color: category?.color ?? '#5e6d74',
   })
   const [errors, setErrors] = useState({})
   const [formError, setFormError] = useState(null)
@@ -67,6 +71,13 @@ function CategoryEditor({ category, categories, onClose, onSaved }) {
     .filter((item) => item.id !== category?.id && item.type === form.type)
     .map((item) => ({ value: item.id, label: item.name }))
 
+  const legacyType = CATEGORY_TYPES.find(
+    (type) => type.value === form.type && !CATEGORY_TYPE_OPTIONS.includes(type),
+  )
+  const typeOptions = legacyType
+    ? [...CATEGORY_TYPE_OPTIONS, { ...legacyType, disabled: true }]
+    : CATEGORY_TYPE_OPTIONS
+
   return (
     <Modal
       open
@@ -94,7 +105,7 @@ function CategoryEditor({ category, categories, onClose, onSaved }) {
         </Field>
         <div className="form-row">
           <Field label="Type" htmlFor="category-type" error={errors.type}>
-            <Select id="category-type" value={form.type} onChange={update('type')} options={CATEGORY_TYPES} />
+            <Select id="category-type" value={form.type} onChange={update('type')} options={typeOptions} />
           </Field>
           <Field label="Parent" htmlFor="category-parent" hint="Optional. Groups child categories under one heading.">
             <Select

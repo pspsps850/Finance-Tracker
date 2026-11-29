@@ -60,8 +60,8 @@ const SELECT_BUDGET_ROWS = `
          bp.spent_cents, bp.remaining_cents,
          c.name AS category_name, c.type AS category_type, c.color AS category_color
     FROM budget_progress bp
-    JOIN budgets b ON b.id = bp.budget_id AND b.deleted_at IS NULL
-    LEFT JOIN categories c ON c.id = bp.category_id
+    JOIN budgets b ON b.id = bp.budget_id AND b.user_id = ? AND b.deleted_at IS NULL
+    LEFT JOIN categories c ON c.id = bp.category_id AND c.user_id = ?
    WHERE bp.user_id = ?
 `;
 
@@ -165,7 +165,7 @@ router.get('/', async (req, res) => {
     `${SELECT_BUDGET_ROWS}
        AND bp.period_start <= ? AND bp.period_end >= ?
       ORDER BY c.name, bp.budget_id`,
-    [req.user.id, range.end, range.start],
+    [req.user.id, req.user.id, req.user.id, range.end, range.start],
   );
 
   res.json(rows.map(toBudgetRow));

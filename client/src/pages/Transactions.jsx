@@ -392,6 +392,7 @@ export function Transactions() {
               <tbody>
                 {list.items.map((transaction) => {
                   const isTransfer = Boolean(transaction.transfer_group_id)
+                  const isDebtPayment = Boolean(transaction.is_debt_payment)
                   return (
                     <tr key={transaction.id}>
                       <td className="mono table__date">
@@ -399,7 +400,11 @@ export function Transactions() {
                       </td>
                       <td>
                         <span className="table__desc">{transaction.description || 'No description'}</span>
-                        {isTransfer ? <span className="badge badge--stamp">Transfer</span> : null}
+                        {isDebtPayment ? (
+                          <span className="badge badge--debit">Debt payment</span>
+                        ) : isTransfer ? (
+                          <span className="badge badge--stamp">Transfer</span>
+                        ) : null}
                       </td>
                       <td>{accountName(transaction)}</td>
                       <td>{categoryName(transaction)}</td>

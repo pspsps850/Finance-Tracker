@@ -48,6 +48,7 @@ async function createUser(email) {
 async function deleteUserData(userId) {
   await db.execute('DELETE FROM sessions WHERE user_id = ?', [userId]);
   await db.execute('DELETE FROM transactions WHERE user_id = ?', [userId]);
+  await db.execute('DELETE FROM debt_payments WHERE user_id = ?', [userId]);
   await db.execute('DELETE FROM goal_allocations WHERE user_id = ?', [userId]);
   await db.execute('DELETE FROM goals WHERE user_id = ?', [userId]);
   await db.execute('DELETE FROM budgets WHERE user_id = ?', [userId]);
@@ -61,6 +62,58 @@ async function deleteUserData(userId) {
 
 function atToday() {
   return `${todayKey()}T10:00:00+08:00`;
+}
+
+async function removeFixtureRows({ accountIds = [], debtIds = [], transactionIds = [] }) {
+  const placeholders = (values) => values.map(() => '?').join(', ');
+
+  if (transactionIds.length) {
+    await db.execute(
+      `DELETE FROM transactions WHERE id IN (${placeholders(transactionIds)})`,
+      transactionIds,
+    );
+  }
+  if (debtIds.length) {
+    await db.execute(
+      `DELETE FROM debt_payments WHERE debt_id IN (${placeholders(debtIds)})`,
+      debtIds,
+    );
+    await db.execute(`DELETE FROM debts WHERE id IN (${placeholders(debtIds)})`, debtIds);
+  }
+  if (accountIds.length) {
+    await db.execute(`DELETE FROM accounts WHERE id IN (${placeholders(accountIds)})`, accountIds);
+  }
+}
+
+async function createDebtFixture(ids, label, balanceCents = 300000) {
+  const asset = await owner.post('/api/accounts', {
+    name: `Pay Bank ${label} ${suffix}`,
+    type: 'asset',
+    subtype: 'bank',
+    opening_balance_cents: 1000000,
+  });
+  assert.equal(asset.status, 201);
+  ids.accountIds.push(asset.body.id);
+
+  const liability = await owner.post('/api/accounts', {
+    name: `Pay Card ${label} ${suffix}`,
+    type: 'liability',
+    subtype: 'credit_card',
+    opening_balance_cents: 0,
+  });
+  assert.equal(liability.status, 201);
+  ids.accountIds.push(liability.body.id);
+
+  const debt = await owner.post('/api/debts', {
+    name: `Pay Debt ${label} ${suffix}`,
+    account_id: liability.body.id,
+    principal_cents: 500000,
+    current_balance_cents: balanceCents,
+  });
+  assert.equal(debt.status, 201);
+  ids.debtIds.push(debt.body.id);
+
+  return { assetId: asset.body.id, liabilityId: liability.body.id, debtId: debt.body.id };
 }
 
 before(async () => {
@@ -160,6 +213,46 @@ test('creates accounts and enforces category rules', async () => {
 
   assert.equal(typeChange.status, 409);
   assert.equal(typeChange.body.error.code, 'category_has_children');
+
+  const newType = await owner.post('/api/categories', {
+    name: 'Ledger Utilities',
+    type: 'utilities',
+  });
+
+  assert.equal(newType.status, 201);
+  assert.equal(newType.body.type, 'utilities');
+});
+
+test('stores a liability limit and allows clearing it', async () => {
+  const created = await owner.post('/api/accounts', {
+    name: 'Ledger Limit Card',
+    type: 'liability',
+    subtype: 'credit_card',
+    opening_balance_cents: 250000,
+    limit_cents: 1000000,
+  });
+
+  assert.equal(created.status, 201);
+  assert.equal(created.body.limit_cents, 1000000);
+
+  const cleared = await owner.patch(`/api/accounts/${created.body.id}`, { limit_cents: null });
+
+  assert.equal(cleared.status, 200);
+  assert.equal(cleared.body.limit_cents, null);
+
+  const invalid = await owner.post('/api/accounts', {
+    name: 'Ledger Bad Limit',
+    type: 'liability',
+    subtype: 'credit_card',
+    limit_cents: -1,
+  });
+
+  assert.equal(invalid.status, 400);
+  assert.ok(invalid.body.error.fields.limit_cents);
+
+  const removed = await owner.remove(`/api/accounts/${created.body.id}`);
+
+  assert.equal(removed.status, 204);
 });
 
 test('records, filters, edits and isolates transactions', async () => {
@@ -249,6 +342,16 @@ test('records, filters, edits and isolates transactions', async () => {
   assert.equal(transfer.body.legs.length, 2);
   assert.equal(transfer.body.legs[0].amount_cents + transfer.body.legs[1].amount_cents, 0);
 
+  const transferCategoryId = transfer.body.legs[0].category_id;
+  assert.ok(transferCategoryId);
+  assert.equal(transfer.body.legs[1].category_id, transferCategoryId);
+  assert.equal(transfer.body.legs[0].category_name, 'Transfer');
+
+  const categories = await owner.get('/api/categories');
+  const transferCategory = categories.body.find((category) => category.id === transferCategoryId);
+  assert.equal(transferCategory.name, 'Transfer');
+  assert.equal(transferCategory.type, 'transfer');
+
   const afterTransfer = await owner.get('/api/transactions?page_size=100');
 
   assert.equal(afterTransfer.body.total, 5);
@@ -272,9 +375,69 @@ test('records, filters, edits and isolates transactions', async () => {
 
   assert.equal(afterDelete.body.total, 3);
 
+  const secondTransfer = await owner.post('/api/transfers', {
+    from_account_id: state.secondAssetId,
+    to_account_id: state.assetId,
+    amount_cents: 5000,
+    occurred_at: atToday(),
+    description: 'Ledger transfer again',
+  });
+
+  assert.equal(secondTransfer.status, 201);
+  assert.equal(secondTransfer.body.legs[0].category_id, transferCategoryId);
+  assert.equal(secondTransfer.body.legs[1].category_id, transferCategoryId);
+
+  const removedAgain = await owner.remove(`/api/transactions/${secondTransfer.body.legs[0].id}`);
+  assert.equal(removedAgain.status, 204);
+
   const emptyStrangerList = await stranger.get('/api/transactions');
 
   assert.equal(emptyStrangerList.body.total, 0);
+});
+
+test('uses a unique transfer category when the name is already taken', async () => {
+  const clashUser = await createUser(`ledger-clash-${suffix}@example.test`);
+  const clash = client(clashUser.cookie);
+
+  try {
+    const from = await clash.post('/api/accounts', {
+      name: 'Clash Bank',
+      type: 'asset',
+      subtype: 'bank',
+      opening_balance_cents: 100000,
+    });
+    const to = await clash.post('/api/accounts', {
+      name: 'Clash Wallet',
+      type: 'asset',
+      subtype: 'cash',
+      opening_balance_cents: 0,
+    });
+    const taken = await clash.post('/api/categories', { name: 'Transfer', type: 'wants' });
+
+    assert.equal(from.status, 201);
+    assert.equal(to.status, 201);
+    assert.equal(taken.status, 201);
+
+    const transfer = await clash.post('/api/transfers', {
+      from_account_id: from.body.id,
+      to_account_id: to.body.id,
+      amount_cents: 1000,
+      occurred_at: atToday(),
+    });
+
+    assert.equal(transfer.status, 201);
+
+    const categoryId = transfer.body.legs[0].category_id;
+    assert.ok(categoryId);
+    assert.equal(transfer.body.legs[1].category_id, categoryId);
+
+    const categories = await clash.get('/api/categories');
+    const category = categories.body.find((item) => item.id === categoryId);
+    assert.equal(category.name, 'Transfer (1)');
+    assert.equal(category.type, 'transfer');
+  } finally {
+    await deleteUserData(clashUser.id);
+  }
 });
 
 test('creates budgets, computes spending, and guards duplicates', async () => {
@@ -440,7 +603,7 @@ test('tracks subscriptions, keeps date keys, and pauses them', async () => {
 test('tracks debts, validates fields, and isolates them per user', async () => {
   const debt = await owner.post('/api/debts', {
     name: 'Ledger Car Loan',
-    account_id: state.assetId,
+    account_id: state.liabilityId,
     principal_cents: 90000000,
     current_balance_cents: 64000000,
     interest_rate_bps: 650,
@@ -505,6 +668,237 @@ test('tracks debts, validates fields, and isolates them per user', async () => {
   const empty = await owner.get('/api/debts');
 
   assert.deepEqual(empty.body, []);
+});
+
+test('links debts only to liability accounts', async () => {
+  const liabilityDebt = await owner.post('/api/debts', {
+    name: 'Ledger Liability Debt',
+    account_id: state.liabilityId,
+    principal_cents: 100000,
+    current_balance_cents: 100000,
+  });
+
+  assert.equal(liabilityDebt.status, 201);
+  assert.equal(liabilityDebt.body.account_id, state.liabilityId);
+
+  const assetDebt = await owner.post('/api/debts', {
+    name: 'Ledger Asset Debt',
+    account_id: state.assetId,
+    principal_cents: 100000,
+    current_balance_cents: 100000,
+  });
+
+  assert.equal(assetDebt.status, 400);
+  assert.equal(assetDebt.body.error.code, 'invalid_input');
+  assert.equal(assetDebt.body.error.fields.account_id, 'Choose a liability account.');
+
+  const removed = await owner.remove(`/api/debts/${liabilityDebt.body.id}`);
+
+  assert.equal(removed.status, 204);
+});
+
+test('posts a debt payment as two ledger legs and reduces the debt', async () => {
+  const ids = { accountIds: [], debtIds: [], transactionIds: [] };
+
+  try {
+    const { assetId, liabilityId, debtId } = await createDebtFixture(ids, 'post');
+
+    const payment = await owner.post(`/api/debts/${debtId}/payments`, {
+      amount_cents: 50000,
+      from_account_id: assetId,
+      occurred_at: atToday(),
+    });
+
+    assert.equal(payment.status, 201);
+    assert.equal(payment.body.debt.id, debtId);
+    assert.equal(payment.body.debt.current_balance_cents, 250000);
+    assert.equal(payment.body.legs.length, 2);
+    assert.equal(payment.body.legs[0].amount_cents, -50000);
+    assert.equal(payment.body.legs[1].amount_cents, 50000);
+    assert.equal(payment.body.legs[0].account_id, assetId);
+    assert.equal(payment.body.legs[1].account_id, liabilityId);
+    assert.ok(payment.body.legs[0].transfer_group_id);
+    assert.equal(payment.body.legs[0].transfer_group_id, payment.body.legs[1].transfer_group_id);
+    assert.equal(payment.body.legs[0].category_type, 'transfer');
+    assert.equal(payment.body.legs[0].category_name, 'Debt payment');
+    ids.transactionIds.push(...payment.body.legs.map((leg) => leg.id));
+
+    const debts = await owner.get('/api/debts');
+    assert.equal(
+      debts.body.find((debt) => debt.id === debtId).current_balance_cents,
+      250000,
+    );
+  } finally {
+    await removeFixtureRows(ids);
+  }
+});
+
+test('lists payment legs in the transaction ledger', async () => {
+  const ids = { accountIds: [], debtIds: [], transactionIds: [] };
+
+  try {
+    const { assetId, liabilityId, debtId } = await createDebtFixture(ids, 'list');
+
+    const payment = await owner.post(`/api/debts/${debtId}/payments`, {
+      amount_cents: 25000,
+      from_account_id: assetId,
+      occurred_at: atToday(),
+    });
+    assert.equal(payment.status, 201);
+    ids.transactionIds.push(...payment.body.legs.map((leg) => leg.id));
+
+    const list = await owner.get('/api/transactions?page_size=100');
+    const groupId = payment.body.legs[0].transfer_group_id;
+    const legs = list.body.items.filter((item) => item.transfer_group_id === groupId);
+
+    assert.equal(legs.length, 2);
+    assert.ok(legs.every((leg) => leg.account_id === assetId || leg.account_id === liabilityId));
+    assert.ok(legs.every((leg) => leg.is_debt_payment === true));
+  } finally {
+    await removeFixtureRows(ids);
+  }
+});
+
+test('rejects a payment larger than the remaining balance', async () => {
+  const ids = { accountIds: [], debtIds: [], transactionIds: [] };
+
+  try {
+    const { assetId, debtId } = await createDebtFixture(ids, 'overpay', 10000);
+
+    const overpay = await owner.post(`/api/debts/${debtId}/payments`, {
+      amount_cents: 10001,
+      from_account_id: assetId,
+    });
+
+    assert.equal(overpay.status, 400);
+    assert.equal(overpay.body.error.code, 'invalid_input');
+    assert.ok(overpay.body.error.fields.amount_cents);
+
+    const nonPositive = await owner.post(`/api/debts/${debtId}/payments`, {
+      amount_cents: 0,
+      from_account_id: assetId,
+    });
+
+    assert.equal(nonPositive.status, 400);
+    assert.ok(nonPositive.body.error.fields.amount_cents);
+
+    const debts = await owner.get('/api/debts');
+    assert.equal(
+      debts.body.find((debt) => debt.id === debtId).current_balance_cents,
+      10000,
+    );
+  } finally {
+    await removeFixtureRows(ids);
+  }
+});
+
+test('rejects payments from a stranger account or a non-asset account', async () => {
+  const ids = { accountIds: [], debtIds: [], transactionIds: [] };
+
+  try {
+    const strangerAsset = await stranger.post('/api/accounts', {
+      name: `Stranger Bank ${suffix}`,
+      type: 'asset',
+      subtype: 'bank',
+      opening_balance_cents: 500000,
+    });
+    assert.equal(strangerAsset.status, 201);
+    ids.accountIds.push(strangerAsset.body.id);
+
+    const { liabilityId, debtId } = await createDebtFixture(ids, 'sources');
+
+    const foreign = await owner.post(`/api/debts/${debtId}/payments`, {
+      amount_cents: 1000,
+      from_account_id: strangerAsset.body.id,
+    });
+
+    assert.equal(foreign.status, 400);
+    assert.equal(foreign.body.error.code, 'invalid_input');
+    assert.ok(foreign.body.error.fields.from_account_id);
+
+    const nonAsset = await owner.post(`/api/debts/${debtId}/payments`, {
+      amount_cents: 1000,
+      from_account_id: liabilityId,
+    });
+
+    assert.equal(nonAsset.status, 400);
+    assert.ok(nonAsset.body.error.fields.from_account_id);
+
+    const debts = await owner.get('/api/debts');
+    assert.equal(
+      debts.body.find((debt) => debt.id === debtId).current_balance_cents,
+      300000,
+    );
+  } finally {
+    await removeFixtureRows(ids);
+  }
+});
+
+test('deleting one payment leg restores the debt and removes both legs', async () => {
+  const ids = { accountIds: [], debtIds: [], transactionIds: [] };
+
+  try {
+    const { assetId, liabilityId, debtId } = await createDebtFixture(ids, 'reverse');
+    const payment = await owner.post(`/api/debts/${debtId}/payments`, {
+      amount_cents: 50000,
+      from_account_id: assetId,
+    });
+
+    assert.equal(payment.status, 201);
+    ids.transactionIds.push(...payment.body.legs.map((leg) => leg.id));
+
+    const removed = await owner.remove(`/api/transactions/${payment.body.legs[0].id}`);
+
+    assert.equal(removed.status, 204);
+
+    const debts = await owner.get('/api/debts');
+    assert.equal(
+      debts.body.find((debt) => debt.id === debtId).current_balance_cents,
+      300000,
+    );
+
+    const assetLegs = await owner.get(`/api/transactions?account_id=${assetId}`);
+    const liabilityLegs = await owner.get(`/api/transactions?account_id=${liabilityId}`);
+
+    assert.equal(assetLegs.body.total, 0);
+    assert.equal(liabilityLegs.body.total, 0);
+  } finally {
+    await removeFixtureRows(ids);
+  }
+});
+
+test('blocks deleting a debt with an active payment until it is reversed', async () => {
+  const ids = { accountIds: [], debtIds: [], transactionIds: [] };
+
+  try {
+    const { assetId, debtId } = await createDebtFixture(ids, 'guard', 10000);
+    const payment = await owner.post(`/api/debts/${debtId}/payments`, {
+      amount_cents: 5000,
+      from_account_id: assetId,
+    });
+
+    assert.equal(payment.status, 201);
+    ids.transactionIds.push(...payment.body.legs.map((leg) => leg.id));
+
+    const blocked = await owner.remove(`/api/debts/${debtId}`);
+
+    assert.equal(blocked.status, 409);
+    assert.equal(blocked.body.error.code, 'debt_in_use');
+
+    const legs = await owner.get(`/api/transactions?account_id=${assetId}`);
+
+    assert.equal(legs.body.total, 1);
+
+    const reversed = await owner.remove(`/api/transactions/${legs.body.items[0].id}`);
+
+    assert.equal(reversed.status, 204);
+
+    const deleted = await owner.remove(`/api/debts/${debtId}`);
+
+    assert.equal(deleted.status, 204);
+  } finally {
+    await removeFixtureRows(ids);
+  }
 });
 
 test('reports summary, net worth and cashflow from ledger data', async () => {

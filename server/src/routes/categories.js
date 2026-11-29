@@ -5,7 +5,17 @@ import { AppError } from '../middleware/error.js';
 import { requireAuth } from '../middleware/requireAuth.js';
 import { validate } from '../middleware/validate.js';
 
-const CATEGORY_TYPES = ['needs', 'wants', 'savings', 'income', 'interest', 'transfer'];
+const CATEGORY_TYPES = [
+  'needs',
+  'wants',
+  'savings',
+  'income',
+  'interest',
+  'transfer',
+  'utilities',
+  'maintenance',
+  'others',
+];
 const DEFAULT_COLOR = '#4f6b57';
 
 const colorSchema = z
