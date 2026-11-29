@@ -160,6 +160,46 @@ test('creates accounts and enforces category rules', async () => {
 
   assert.equal(typeChange.status, 409);
   assert.equal(typeChange.body.error.code, 'category_has_children');
+
+  const newType = await owner.post('/api/categories', {
+    name: 'Ledger Utilities',
+    type: 'utilities',
+  });
+
+  assert.equal(newType.status, 201);
+  assert.equal(newType.body.type, 'utilities');
+});
+
+test('stores a liability limit and allows clearing it', async () => {
+  const created = await owner.post('/api/accounts', {
+    name: 'Ledger Limit Card',
+    type: 'liability',
+    subtype: 'credit_card',
+    opening_balance_cents: 250000,
+    limit_cents: 1000000,
+  });
+
+  assert.equal(created.status, 201);
+  assert.equal(created.body.limit_cents, 1000000);
+
+  const cleared = await owner.patch(`/api/accounts/${created.body.id}`, { limit_cents: null });
+
+  assert.equal(cleared.status, 200);
+  assert.equal(cleared.body.limit_cents, null);
+
+  const invalid = await owner.post('/api/accounts', {
+    name: 'Ledger Bad Limit',
+    type: 'liability',
+    subtype: 'credit_card',
+    limit_cents: -1,
+  });
+
+  assert.equal(invalid.status, 400);
+  assert.ok(invalid.body.error.fields.limit_cents);
+
+  const removed = await owner.remove(`/api/accounts/${created.body.id}`);
+
+  assert.equal(removed.status, 204);
 });
 
 test('records, filters, edits and isolates transactions', async () => {
@@ -249,6 +289,16 @@ test('records, filters, edits and isolates transactions', async () => {
   assert.equal(transfer.body.legs.length, 2);
   assert.equal(transfer.body.legs[0].amount_cents + transfer.body.legs[1].amount_cents, 0);
 
+  const transferCategoryId = transfer.body.legs[0].category_id;
+  assert.ok(transferCategoryId);
+  assert.equal(transfer.body.legs[1].category_id, transferCategoryId);
+  assert.equal(transfer.body.legs[0].category_name, 'Transfer');
+
+  const categories = await owner.get('/api/categories');
+  const transferCategory = categories.body.find((category) => category.id === transferCategoryId);
+  assert.equal(transferCategory.name, 'Transfer');
+  assert.equal(transferCategory.type, 'transfer');
+
   const afterTransfer = await owner.get('/api/transactions?page_size=100');
 
   assert.equal(afterTransfer.body.total, 5);
@@ -272,9 +322,69 @@ test('records, filters, edits and isolates transactions', async () => {
 
   assert.equal(afterDelete.body.total, 3);
 
+  const secondTransfer = await owner.post('/api/transfers', {
+    from_account_id: state.secondAssetId,
+    to_account_id: state.assetId,
+    amount_cents: 5000,
+    occurred_at: atToday(),
+    description: 'Ledger transfer again',
+  });
+
+  assert.equal(secondTransfer.status, 201);
+  assert.equal(secondTransfer.body.legs[0].category_id, transferCategoryId);
+  assert.equal(secondTransfer.body.legs[1].category_id, transferCategoryId);
+
+  const removedAgain = await owner.remove(`/api/transactions/${secondTransfer.body.legs[0].id}`);
+  assert.equal(removedAgain.status, 204);
+
   const emptyStrangerList = await stranger.get('/api/transactions');
 
   assert.equal(emptyStrangerList.body.total, 0);
+});
+
+test('uses a unique transfer category when the name is already taken', async () => {
+  const clashUser = await createUser(`ledger-clash-${suffix}@example.test`);
+  const clash = client(clashUser.cookie);
+
+  try {
+    const from = await clash.post('/api/accounts', {
+      name: 'Clash Bank',
+      type: 'asset',
+      subtype: 'bank',
+      opening_balance_cents: 100000,
+    });
+    const to = await clash.post('/api/accounts', {
+      name: 'Clash Wallet',
+      type: 'asset',
+      subtype: 'cash',
+      opening_balance_cents: 0,
+    });
+    const taken = await clash.post('/api/categories', { name: 'Transfer', type: 'wants' });
+
+    assert.equal(from.status, 201);
+    assert.equal(to.status, 201);
+    assert.equal(taken.status, 201);
+
+    const transfer = await clash.post('/api/transfers', {
+      from_account_id: from.body.id,
+      to_account_id: to.body.id,
+      amount_cents: 1000,
+      occurred_at: atToday(),
+    });
+
+    assert.equal(transfer.status, 201);
+
+    const categoryId = transfer.body.legs[0].category_id;
+    assert.ok(categoryId);
+    assert.equal(transfer.body.legs[1].category_id, categoryId);
+
+    const categories = await clash.get('/api/categories');
+    const category = categories.body.find((item) => item.id === categoryId);
+    assert.equal(category.name, 'Transfer (1)');
+    assert.equal(category.type, 'transfer');
+  } finally {
+    await deleteUserData(clashUser.id);
+  }
 });
 
 test('creates budgets, computes spending, and guards duplicates', async () => {
@@ -440,7 +550,7 @@ test('tracks subscriptions, keeps date keys, and pauses them', async () => {
 test('tracks debts, validates fields, and isolates them per user', async () => {
   const debt = await owner.post('/api/debts', {
     name: 'Ledger Car Loan',
-    account_id: state.assetId,
+    account_id: state.liabilityId,
     principal_cents: 90000000,
     current_balance_cents: 64000000,
     interest_rate_bps: 650,
@@ -505,6 +615,33 @@ test('tracks debts, validates fields, and isolates them per user', async () => {
   const empty = await owner.get('/api/debts');
 
   assert.deepEqual(empty.body, []);
+});
+
+test('links debts only to liability accounts', async () => {
+  const liabilityDebt = await owner.post('/api/debts', {
+    name: 'Ledger Liability Debt',
+    account_id: state.liabilityId,
+    principal_cents: 100000,
+    current_balance_cents: 100000,
+  });
+
+  assert.equal(liabilityDebt.status, 201);
+  assert.equal(liabilityDebt.body.account_id, state.liabilityId);
+
+  const assetDebt = await owner.post('/api/debts', {
+    name: 'Ledger Asset Debt',
+    account_id: state.assetId,
+    principal_cents: 100000,
+    current_balance_cents: 100000,
+  });
+
+  assert.equal(assetDebt.status, 400);
+  assert.equal(assetDebt.body.error.code, 'invalid_input');
+  assert.equal(assetDebt.body.error.fields.account_id, 'Choose a liability account.');
+
+  const removed = await owner.remove(`/api/debts/${liabilityDebt.body.id}`);
+
+  assert.equal(removed.status, 204);
 });
 
 test('reports summary, net worth and cashflow from ledger data', async () => {

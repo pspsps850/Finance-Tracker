@@ -26,7 +26,7 @@ export function Select({ options = [], placeholder, className = '', ...rest }) {
     <select className={`input select ${className}`.trim()} {...rest}>
       {placeholder ? <option value="">{placeholder}</option> : null}
       {options.map((option) => (
-        <option key={option.value} value={option.value}>
+        <option key={option.value} value={option.value} disabled={option.disabled}>
           {option.label}
         </option>
       ))}

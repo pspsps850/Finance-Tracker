@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   hasErrors,
+  validateAccount,
   validateBudget,
   validateOtp,
   validateSubscription,
@@ -84,5 +85,45 @@ describe('validateOtp', () => {
     expect(validateOtp('123456')).toEqual({})
     expect(validateOtp('12345')).toHaveProperty('code')
     expect(validateOtp('12345a')).toHaveProperty('code')
+  })
+})
+
+describe('validateAccount', () => {
+  const base = {
+    name: 'Savings',
+    type: 'asset',
+    subtype: 'savings',
+    opening_balance: '0.00',
+  }
+
+  it('allows a blank rate and accepts rates from 0 to 100', () => {
+    expect(validateAccount({ ...base, rate: '' })).toEqual({})
+    expect(validateAccount({ ...base, rate: '0' })).toEqual({})
+    expect(validateAccount({ ...base, rate: '3.25' })).toEqual({})
+    expect(validateAccount({ ...base, rate: '100' })).toEqual({})
+  })
+
+  it('rejects out-of-range and non-numeric rates on assets', () => {
+    for (const rate of ['-1', '101', 'abc']) {
+      expect(validateAccount({ ...base, rate }).rate).toBe('Enter a rate from 0 to 100.')
+    }
+  })
+
+  it('ignores the rate on liabilities', () => {
+    expect(validateAccount({ ...base, type: 'liability', rate: '999' })).toEqual({})
+  })
+
+  it('rejects a non-positive or invalid limit on liabilities', () => {
+    for (const limit of ['0', '-5', 'abc']) {
+      expect(validateAccount({ ...base, type: 'liability', limit }).limit).toBe(
+        'Set a limit greater than zero.',
+      )
+    }
+  })
+
+  it('allows a blank or positive limit on liabilities and ignores the limit on assets', () => {
+    expect(validateAccount({ ...base, type: 'liability', limit: '' })).toEqual({})
+    expect(validateAccount({ ...base, type: 'liability', limit: '20000.00' })).toEqual({})
+    expect(validateAccount({ ...base, limit: '0' })).toEqual({})
   })
 })

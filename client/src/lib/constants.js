@@ -6,6 +6,7 @@ export const ACCOUNT_TYPES = [
 export const ACCOUNT_SUBTYPES = {
   asset: [
     { value: 'bank', label: 'Bank account' },
+    { value: 'savings', label: 'Savings' },
     { value: 'cash', label: 'Cash' },
     { value: 'ewallet', label: 'E-wallet' },
     { value: 'investment', label: 'Investment' },
@@ -26,10 +27,32 @@ export const CATEGORY_TYPES = [
   { value: 'income', label: 'Income' },
   { value: 'interest', label: 'Interest' },
   { value: 'transfer', label: 'Transfer' },
+  { value: 'utilities', label: 'Utilities' },
+  { value: 'maintenance', label: 'Maintenance' },
+  { value: 'others', label: 'Others' },
 ]
 
-export const EXPENSE_CATEGORY_TYPES = ['needs', 'wants', 'interest']
-export const BUDGETABLE_CATEGORY_TYPES = ['needs', 'wants', 'savings']
+const HIDDEN_CATEGORY_TYPES = new Set(['savings', 'interest', 'transfer'])
+export const CATEGORY_TYPE_OPTIONS = CATEGORY_TYPES.filter(
+  (type) => !HIDDEN_CATEGORY_TYPES.has(type.value),
+)
+
+export const EXPENSE_CATEGORY_TYPES = [
+  'needs',
+  'wants',
+  'interest',
+  'utilities',
+  'maintenance',
+  'others',
+]
+export const BUDGETABLE_CATEGORY_TYPES = [
+  'needs',
+  'wants',
+  'savings',
+  'utilities',
+  'maintenance',
+  'others',
+]
 
 export const BILLING_CYCLES = [
   { value: 'weekly', label: 'Weekly' },

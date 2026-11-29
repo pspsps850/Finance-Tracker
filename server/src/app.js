@@ -16,6 +16,9 @@ const app = express();
 
 if (process.env.TRUST_PROXY === 'true') {
   app.set('trust proxy', 1);
+  console.warn(
+    'TRUST_PROXY is enabled: ensure the ingress proxy overwrites X-Forwarded-For and the Node port is proxy-only.',
+  );
 }
 
 app.disable('x-powered-by');
@@ -30,8 +33,12 @@ app.use((_req, res, next) => {
 app.use(express.json({ limit: '100kb' }));
 app.use(cookieParser());
 
-app.use('/api', (_req, res, next) => {
+app.use('/api', (req, res, next) => {
   res.set('Cache-Control', 'no-store');
+  res.set('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'; base-uri 'none'");
+  if (req.secure) {
+    res.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
   next();
 });
 

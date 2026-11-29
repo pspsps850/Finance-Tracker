@@ -10,6 +10,7 @@ import {
 } from '../lib/dates.js';
 import { AppError } from '../middleware/error.js';
 import { requireAuth } from '../middleware/requireAuth.js';
+import { accrueInterestMiddleware } from '../services/interest.js';
 
 function readMonth(value, field = 'month') {
   if (value === undefined || value === '') return currentMonthKey();
@@ -135,11 +136,12 @@ async function netWorthSeries(userId, months) {
 
 async function budgetTotals(userId, range) {
   const [rows] = await db.execute(
-    `SELECT COALESCE(SUM(limit_cents), 0) AS budget_limit_cents,
-            COALESCE(SUM(spent_cents), 0) AS budget_spent_cents
-       FROM budget_progress
-      WHERE user_id = ? AND period_start <= ? AND period_end >= ?`,
-    [userId, range.end, range.start],
+    `SELECT COALESCE(SUM(bp.limit_cents), 0) AS budget_limit_cents,
+            COALESCE(SUM(bp.spent_cents), 0) AS budget_spent_cents
+       FROM budget_progress bp
+        JOIN budgets b ON b.id = bp.budget_id AND b.user_id = ? AND b.deleted_at IS NULL
+      WHERE bp.user_id = ? AND bp.period_start <= ? AND bp.period_end >= ?`,
+    [userId, userId, range.end, range.start],
   );
 
   return {
@@ -262,6 +264,7 @@ async function recentTransactions(userId, limit) {
 const router = express.Router();
 
 router.use(requireAuth);
+router.use(accrueInterestMiddleware);
 
 router.get('/summary', async (req, res) => {
   const month = readMonth(req.query.month);

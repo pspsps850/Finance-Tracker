@@ -7,6 +7,22 @@ async function login(email = DEMO_EMAIL, password = DEMO_PASSWORD) {
   return mockRequest('POST', '/auth/login', { email, password })
 }
 
+async function allTransactions(accountId) {
+  const transactions = []
+  let page = 1
+  let total = 0
+  do {
+    const result = await mockRequest(
+      'GET',
+      `/transactions?account_id=${accountId}&page_size=100&page=${page}`,
+    )
+    total = result.total
+    transactions.push(...result.items)
+    page += 1
+  } while (transactions.length < total)
+  return transactions
+}
+
 describe('demo backend', () => {
   beforeEach(() => {
     resetDemo()
@@ -83,10 +99,87 @@ describe('demo backend', () => {
     expect(transfer.legs).toHaveLength(2)
     expect(transfer.legs[0].amount_cents + transfer.legs[1].amount_cents).toBe(0)
 
+    const categoryId = transfer.legs[0].category_id
+    expect(categoryId).toBeTruthy()
+    expect(transfer.legs[1].category_id).toBe(categoryId)
+    const categories = await mockRequest('GET', '/categories')
+    expect(categories.find((category) => category.id === categoryId)).toMatchObject({
+      name: 'Transfer',
+      type: 'transfer',
+    })
+
     const after = await mockRequest('GET', '/transactions?page=1&page_size=100')
     expect(after.total).toBe(before.total + 2)
 
     const summaryAfter = await mockRequest('GET', '/reports/summary')
     expect(summaryAfter.month_expense_cents).toBe(summaryBefore.month_expense_cents)
+  })
+
+  it('accrues daily interest on Maribank', async () => {
+    await login()
+    const accounts = await mockRequest('GET', '/accounts')
+    const maribank = accounts.find((account) => account.name === 'Maribank')
+    expect(maribank).toMatchObject({
+      opening_balance_cents: 1000000,
+      interest_rate_bps: 325,
+      accrual_frequency: 'daily',
+    })
+
+    const interest = (await allTransactions(maribank.id))
+      .filter((tx) => tx.description === 'Daily interest')
+      .sort((a, b) => a.occurred_at.localeCompare(b.occurred_at))
+    expect(interest.length).toBeGreaterThan(0)
+    expect(interest[0].amount_cents).toBe(89)
+  })
+
+  it('includes accrued interest in the savings balance', async () => {
+    await login()
+    const maribank = (await mockRequest('GET', '/accounts'))
+      .find((account) => account.name === 'Maribank')
+
+    const interestTotal = (await allTransactions(maribank.id))
+      .filter((tx) => tx.description === 'Daily interest')
+      .reduce((sum, tx) => sum + tx.amount_cents, 0)
+
+    expect(interestTotal).toBeGreaterThan(0)
+    expect(maribank.balance_cents).toBe(1000000 + interestTotal)
+  })
+
+  it('does not duplicate interest postings when the demo state is reloaded', async () => {
+    await login()
+    const maribank = (await mockRequest('GET', '/accounts'))
+      .find((account) => account.name === 'Maribank')
+    const path = `/transactions?account_id=${maribank.id}&page_size=100`
+    const before = await mockRequest('GET', path)
+
+    await mockRequest('GET', '/accounts')
+    await mockRequest('GET', '/reports/summary')
+
+    const after = await mockRequest('GET', path)
+    expect(after.total).toBe(before.total)
+  })
+
+  it('persists interest settings on account create and update', async () => {
+    await login()
+    const created = await mockRequest('POST', '/accounts', {
+      name: 'High Yield',
+      type: 'asset',
+      subtype: 'savings',
+      opening_balance_cents: 0,
+      interest_rate_bps: 325,
+      accrual_frequency: 'daily',
+    })
+    expect(created).toMatchObject({ interest_rate_bps: 325, accrual_frequency: 'daily' })
+
+    const updated = await mockRequest('PATCH', `/accounts/${created.id}`, {
+      interest_rate_bps: 500,
+      accrual_frequency: 'monthly',
+    })
+    expect(updated).toMatchObject({ interest_rate_bps: 500, accrual_frequency: 'monthly' })
+
+    const stored = (await mockRequest('GET', '/accounts')).find(
+      (account) => account.id === created.id,
+    )
+    expect(stored).toMatchObject({ interest_rate_bps: 500, accrual_frequency: 'monthly' })
   })
 })

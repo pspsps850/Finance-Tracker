@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
+import { api } from './api.js'
 import { App } from './App.jsx'
 
 function renderSignedIn(path) {
@@ -62,6 +63,68 @@ describe('signed-in routes', () => {
     expect(await screen.findByText('Subscription added.')).toBeTruthy()
     expect(await screen.findByText('Disney Plus')).toBeTruthy()
     expect(screen.queryByText('Choose a billing cycle.')).toBeNull()
+  })
+
+  it('offers only the allowed types in the category picker', async () => {
+    const user = userEvent.setup()
+    renderSignedIn('/categories')
+
+    await user.click(await screen.findByRole('button', { name: 'New category' }))
+
+    const dialog = await screen.findByRole('dialog')
+    const typeSelect = within(dialog).getByLabelText('Type')
+    expect(Array.from(typeSelect.options, (option) => option.value)).toEqual([
+      'needs',
+      'wants',
+      'income',
+      'utilities',
+      'maintenance',
+      'others',
+    ])
+  })
+
+  it('keeps a legacy savings type selected but disabled when editing', async () => {
+    const user = userEvent.setup()
+    renderSignedIn('/categories')
+
+    await user.click(await screen.findByRole('button', { name: 'Edit Emergency fund' }))
+
+    const dialog = await screen.findByRole('dialog')
+    const typeSelect = within(dialog).getByLabelText('Type')
+    expect(typeSelect.value).toBe('savings')
+    expect(within(typeSelect).getByRole('option', { name: 'Savings' }).disabled).toBe(true)
+    expect(within(typeSelect).getByRole('option', { name: 'Needs' }).disabled).toBe(false)
+  })
+
+  it('keeps a legacy transfer type selected but disabled when editing', async () => {
+    localStorage.setItem('ft_mock_session', '1')
+    await api.categories.update(1, { type: 'transfer' })
+
+    const user = userEvent.setup()
+    renderSignedIn('/categories')
+
+    await user.click(await screen.findByRole('button', { name: 'Edit Rent' }))
+
+    const dialog = await screen.findByRole('dialog')
+    const typeSelect = within(dialog).getByLabelText('Type')
+    expect(typeSelect.value).toBe('transfer')
+    expect(within(typeSelect).getByRole('option', { name: 'Transfer' }).disabled).toBe(true)
+    expect(within(typeSelect).getByRole('option', { name: 'Utilities' }).disabled).toBe(false)
+  })
+
+  it('creates a category with a newly offered type', async () => {
+    const user = userEvent.setup()
+    renderSignedIn('/categories')
+
+    await user.click(await screen.findByRole('button', { name: 'New category' }))
+
+    const dialog = await screen.findByRole('dialog')
+    await user.type(within(dialog).getByLabelText('Name'), 'Home repairs')
+    await user.selectOptions(within(dialog).getByLabelText('Type'), 'maintenance')
+    await user.click(within(dialog).getByRole('button', { name: 'Create category' }))
+
+    expect(await screen.findByText('Category created.')).toBeTruthy()
+    expect(await screen.findByRole('heading', { name: 'Maintenance' })).toBeTruthy()
   })
 
   it('records a transaction through the composer and refreshes the ledger', async () => {

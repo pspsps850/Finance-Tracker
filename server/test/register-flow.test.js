@@ -5,6 +5,7 @@ import { randomBytes } from 'node:crypto';
 process.env.NODE_ENV = 'test';
 process.env.GMAIL_USER = '';
 process.env.GMAIL_PASSWORD = '';
+process.env.DEV_LOG_OTP = 'true';
 
 const { default: request } = await import('supertest');
 const { default: app } = await import('../src/app.js');

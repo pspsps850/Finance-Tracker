@@ -7,7 +7,13 @@ import { db } from '../db/pool.js';
 import { AppError } from '../middleware/error.js';
 import { requireAuth } from '../middleware/requireAuth.js';
 import { validate } from '../middleware/validate.js';
-import { sendOtpEmail } from '../services/mailer.js';
+import { sendOtpEmail, sendPasswordResetOtpEmail } from '../services/mailer.js';
+import {
+  cancelPasswordReset,
+  consumePasswordReset,
+  issuePasswordReset,
+  resetOtpTtlMinutes,
+} from '../services/passwordReset.js';
 import {
   clearSessionCookie,
   createSession,
@@ -59,6 +65,22 @@ const verifyOtpSchema = z.object({
 
 const resendOtpSchema = z.object({
   email: emailSchema,
+});
+
+const forgotPasswordSchema = z.object({
+  email: emailSchema,
+});
+
+const resetPasswordSchema = z.object({
+  email: emailSchema,
+  code: z
+    .string()
+    .trim()
+    .regex(/^\d{6}$/, 'Enter the 6-digit code from the email.'),
+  password: z
+    .string()
+    .min(8, 'Use at least 8 characters.')
+    .max(128, 'Use 128 characters or fewer.'),
 });
 
 let dummyHash = null;
@@ -298,14 +320,69 @@ router.post(
   },
 );
 
+router.post(
+  '/forgot-password',
+  limiter({ windowMs: 60 * 60 * 1000, limit: 5 }),
+  validate(forgotPasswordSchema),
+  async (req, res) => {
+    const issued = await issuePasswordReset(req.body.email);
+
+    if (issued) {
+      try {
+        await sendPasswordResetOtpEmail({
+          to: issued.email,
+          code: issued.code,
+          expiresInMinutes: resetOtpTtlMinutes,
+        });
+      } catch (error) {
+        await cancelPasswordReset(issued.userId);
+        console.error('Password reset email failed:', error.message);
+      }
+    } else {
+      await verifyHash(await getDummyHash(), '000000');
+    }
+
+    res.json({ sent: true });
+  },
+);
+
+router.post(
+  '/reset-password',
+  limiter({ windowMs: 15 * 60 * 1000, limit: 10 }),
+  validate(resetPasswordSchema),
+  async (req, res) => {
+    const { email, code, password } = req.body;
+    const passwordHash = await argon2.hash(password);
+    const result = await consumePasswordReset({ email, code, passwordHash });
+
+    if (!result.ok) {
+      if (result.reason === 'expired') {
+        throw new AppError(400, 'code_expired', 'That code expired. Request a new one.');
+      }
+      if (result.reason === 'too_many_attempts') {
+        throw new AppError(429, 'too_many_attempts', 'Too many attempts. Request a new code.');
+      }
+      throw new AppError(400, 'invalid_code', 'That code does not match. Try again.');
+    }
+
+    clearSessionCookie(res);
+    res.json({ reset: true });
+  },
+);
+
 router.post('/logout', async (req, res) => {
-  try {
-    await revokeSession(readSessionToken(req));
-  } catch (error) {
-    console.error('Session revoke failed:', error.message);
+  const token = readSessionToken(req);
+
+  if (token) {
+    try {
+      await revokeSession(token);
+    } catch (error) {
+      console.error('Session revoke failed:', error.message);
+    }
+
+    clearSessionCookie(res);
   }
 
-  clearSessionCookie(res);
   res.status(204).end();
 });
 

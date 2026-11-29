@@ -100,12 +100,14 @@ function DebtEditor({ debt, accounts, onClose, onSaved }) {
               placeholder="Car loan"
             />
           </Field>
-          <Field label="Linked account" htmlFor="debt-account" hint="Optional.">
+          <Field label="Linked account" htmlFor="debt-account" hint="Optional. Active liability accounts only.">
             <Select
               id="debt-account"
               value={form.account_id}
               onChange={update('account_id')}
-              options={accounts.map((account) => ({ value: account.id, label: account.name }))}
+              options={accounts
+                .filter((account) => account.type === 'liability' && account.is_active)
+                .map((account) => ({ value: account.id, label: account.name }))}
               placeholder="No account"
             />
           </Field>

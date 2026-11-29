@@ -1,5 +1,5 @@
 import { ApiError } from './lib/errors.js'
-import { DEMO_EMAIL, DEMO_OTP, DEMO_PASSWORD } from './lib/demo.js'
+import { DEMO_EMAIL, DEMO_OTP, DEMO_PASSWORD, DEMO_RESET_OTP } from './lib/demo.js'
 import {
   addDays,
   currentMonthKey,
@@ -18,12 +18,40 @@ import {
 const STORE_KEY = 'ft_mock_v1'
 const SESSION_KEY = 'ft_mock_session'
 const MAX_OTP_ATTEMPTS = 5
+const MAX_RESET_ATTEMPTS = 5
 
 function at(monthOffset, day, hour = 9) {
   const month = shiftMonth(currentMonthKey(), monthOffset)
   const lastDay = monthRange(month).end.slice(8)
   const date = day === 'last' ? lastDay : String(day).padStart(2, '0')
   return `${month}-${date}T${String(hour).padStart(2, '0')}:00:00+08:00`
+}
+
+function resolveTransferCategory(state, user) {
+  const existing = state.categories
+    .filter((category) => category.user_id === user.id && !category.deleted_at && category.type === 'transfer')
+    .sort((a, b) => Number(b.name === 'Transfer') - Number(a.name === 'Transfer') || a.id - b.id)[0]
+  if (existing) return existing.id
+
+  let name = 'Transfer'
+  let suffix = 1
+  while (state.categories.some((category) => category.user_id === user.id && category.name === name)) {
+    name = `Transfer (${suffix++})`
+  }
+
+  const category = {
+    id: nextId(state.categories),
+    user_id: user.id,
+    name,
+    type: 'transfer',
+    parent_id: null,
+    color: '#6b7280',
+    is_active: 1,
+    created_at: new Date().toISOString(),
+    deleted_at: null,
+  }
+  state.categories.push(category)
+  return category.id
 }
 
 function seed() {
@@ -65,6 +93,7 @@ function seed() {
       subtype: 'credit_card',
       currency: 'PHP',
       opening_balance_cents: 1248000,
+      limit_cents: 2000000,
       is_active: 1,
       created_at: now,
       deleted_at: null,
@@ -79,6 +108,20 @@ function seed() {
       opening_balance_cents: 320000,
       is_active: 1,
       created_at: now,
+      deleted_at: null,
+    },
+    {
+      id: 5,
+      user_id: 1,
+      name: 'Maribank',
+      type: 'asset',
+      subtype: 'savings',
+      currency: 'PHP',
+      opening_balance_cents: 1000000,
+      interest_rate_bps: 325,
+      accrual_frequency: 'daily',
+      is_active: 1,
+      created_at: at(-4, 1),
       deleted_at: null,
     },
   ]
@@ -96,6 +139,7 @@ function seed() {
     ['Salary', 'income', '#1f6b4a'],
     ['Freelance', 'income', '#4f7c5c'],
     ['Bank interest', 'interest', '#5b6b2f'],
+    ['Transfer', 'transfer', '#6b7280'],
   ]
   const categories = categorySeed.map(([name, type, color], index) => ({
     id: index + 1,
@@ -158,7 +202,7 @@ function seed() {
         id: nextTransactionId++,
         user_id: 1,
         account_id: 1,
-        category_id: null,
+        category_id: categoryId('Transfer'),
         amount_cents: -400000,
         currency: 'PHP',
         occurred_at: transferDay,
@@ -172,7 +216,7 @@ function seed() {
         id: nextTransactionId++,
         user_id: 1,
         account_id: 4,
-        category_id: null,
+        category_id: categoryId('Transfer'),
         amount_cents: 400000,
         currency: 'PHP',
         occurred_at: transferDay,
@@ -356,6 +400,9 @@ function seed() {
         otp_hash: null,
         otp_expires_at: null,
         otp_attempts: 0,
+        reset_code: null,
+        reset_expires_at: null,
+        reset_attempts: 0,
         created_at: now,
         deleted_at: null,
       },
@@ -375,12 +422,15 @@ function load() {
   const raw = localStorage.getItem(STORE_KEY)
   if (raw) {
     try {
-      return JSON.parse(raw)
+      const state = JSON.parse(raw)
+      if (accrueInterest(state)) save(state)
+      return state
     } catch {
       localStorage.removeItem(STORE_KEY)
     }
   }
   const state = seed()
+  if (accrueInterest(state)) save(state)
   localStorage.setItem(STORE_KEY, JSON.stringify(state))
   return state
 }
@@ -391,6 +441,67 @@ function save(state) {
 
 function nextId(rows) {
   return rows.reduce((max, row) => Math.max(max, row.id), 0) + 1
+}
+
+function accrueInterest(state) {
+  const today = todayKey()
+  const categoryId = state.categories.find((category) => category.name === 'Bank interest')?.id ?? null
+  let added = false
+
+  for (const account of state.accounts) {
+    const rate = Number(account.interest_rate_bps)
+    const frequency = account.accrual_frequency
+    if (account.deleted_at || !account.is_active || account.type !== 'asset') continue
+    if (!Number.isFinite(rate) || rate <= 0) continue
+    if (frequency !== 'daily' && frequency !== 'monthly') continue
+
+    const description = frequency === 'daily' ? 'Daily interest' : 'Monthly interest'
+    const divisor = frequency === 'daily' ? 365 : 12
+    const start = String(account.created_at || today).slice(0, 10)
+    const dates = []
+
+    if (frequency === 'daily') {
+      for (let date = start; date < today; date = addDays(date, 1)) dates.push(date)
+    } else {
+      const lastMonth = shiftMonth(today.slice(0, 7), -1)
+      for (let month = start.slice(0, 7); month <= lastMonth; month = shiftMonth(month, 1)) {
+        dates.push(monthRange(month).end)
+      }
+    }
+
+    for (const date of dates) {
+      const posted = state.transactions.some(
+        (tx) => tx.account_id === account.id && !tx.deleted_at
+          && tx.description === description && tx.occurred_at.slice(0, 10) === date,
+      )
+      if (posted) continue
+
+      const balance = account.opening_balance_cents + state.transactions
+        .filter((tx) => tx.account_id === account.id && !tx.deleted_at
+          && tx.occurred_at.slice(0, 10) < date)
+        .reduce((sum, tx) => sum + tx.amount_cents, 0)
+      const amount = Math.round(balance * rate / (10000 * divisor))
+      if (amount <= 0) continue
+
+      state.transactions.push({
+        id: nextId(state.transactions),
+        user_id: account.user_id,
+        account_id: account.id,
+        category_id: categoryId,
+        amount_cents: amount,
+        currency: account.currency || 'PHP',
+        occurred_at: `${date}T00:00:00+08:00`,
+        description,
+        transfer_group_id: null,
+        parent_transaction_id: null,
+        created_at: new Date().toISOString(),
+        deleted_at: null,
+      })
+      added = true
+    }
+  }
+
+  return added
 }
 
 function fail(status, code, message, fields = null) {
@@ -674,6 +785,53 @@ async function route(method, path, body) {
       return { sent: true }
     }
 
+    if (method === 'POST' && id === 'forgot-password') {
+      const email = String(bodyValue(body, 'email', '')).trim().toLowerCase()
+      const user = state.users.find((item) => item.email.toLowerCase() === email && !item.deleted_at)
+      if (user) {
+        user.reset_code = DEMO_RESET_OTP
+        user.reset_expires_at = new Date(Date.now() + 10 * 60_000).toISOString()
+        user.reset_attempts = 0
+        save(state)
+      }
+      return { sent: true }
+    }
+
+    if (method === 'POST' && id === 'reset-password') {
+      const email = String(bodyValue(body, 'email', '')).trim().toLowerCase()
+      const code = String(bodyValue(body, 'code', '')).trim()
+      const password = String(bodyValue(body, 'password', ''))
+      const fields = {}
+      if (!email.includes('@')) fields.email = 'Enter a valid email address.'
+      if (!/^\d{6}$/.test(code)) fields.code = 'Enter the 6-digit code from the email.'
+      if (password.length < 8) fields.password = 'Use at least 8 characters.'
+      if (Object.keys(fields).length) {
+        fail(400, 'invalid_input', Object.values(fields)[0], fields)
+      }
+
+      const user = state.users.find((item) => item.email.toLowerCase() === email && !item.deleted_at)
+      if (!user) fail(400, 'invalid_code', 'That code does not match. Request a new one.')
+      if (!user.reset_code || (user.reset_expires_at && new Date(user.reset_expires_at).getTime() < Date.now())) {
+        fail(400, 'code_expired', 'That code expired. Request a new one.')
+      }
+      if (user.reset_attempts >= MAX_RESET_ATTEMPTS) {
+        fail(429, 'too_many_attempts', 'Too many attempts. Request a new code.')
+      }
+      user.reset_attempts += 1
+      if (code !== user.reset_code) {
+        save(state)
+        fail(400, 'invalid_code', 'That code does not match. Try again.')
+      }
+
+      user.password = password
+      user.reset_code = null
+      user.reset_expires_at = null
+      user.reset_attempts = 0
+      save(state)
+      localStorage.removeItem(SESSION_KEY)
+      return { reset: true }
+    }
+
     if (method === 'GET' && id === 'me') {
       return { user: publicUser(currentUser(state)) }
     }
@@ -699,6 +857,11 @@ async function route(method, path, body) {
         subtype: bodyValue(body, 'subtype', 'other'),
         currency: 'PHP',
         opening_balance_cents: Number(bodyValue(body, 'opening_balance_cents', 0)),
+        limit_cents: bodyValue(body, 'limit_cents', null) === null
+          ? null
+          : Number(bodyValue(body, 'limit_cents')),
+        interest_rate_bps: Number(bodyValue(body, 'interest_rate_bps', 0)) || 0,
+        accrual_frequency: bodyValue(body, 'accrual_frequency', 'daily') || 'daily',
         is_active: bodyValue(body, 'is_active', 1) ? 1 : 0,
         created_at: new Date().toISOString(),
         deleted_at: null,
@@ -711,8 +874,10 @@ async function route(method, path, body) {
     if (method === 'PATCH') {
       const account = state.accounts.find((item) => item.id === numericId && item.user_id === user.id && !item.deleted_at)
       if (!account) fail(404, 'not_found', 'Account not found.')
-      for (const key of ['name', 'type', 'subtype', 'opening_balance_cents', 'is_active']) {
-        if (body && body[key] !== undefined) account[key] = body[key]
+      for (const key of ['name', 'type', 'subtype', 'opening_balance_cents', 'interest_rate_bps', 'accrual_frequency', 'limit_cents', 'is_active']) {
+        if (body && body[key] !== undefined) {
+          account[key] = key === 'limit_cents' && body[key] !== null ? Number(body[key]) : body[key]
+        }
       }
       account.is_active = account.is_active ? 1 : 0
       save(state)
@@ -895,7 +1060,7 @@ async function route(method, path, body) {
     const group = globalThis.crypto?.randomUUID?.() ?? `transfer-${Date.now()}`
     const base = {
       user_id: user.id,
-      category_id: null,
+      category_id: resolveTransferCategory(state, user),
       currency: 'PHP',
       occurred_at: occurredAt,
       transfer_group_id: group,

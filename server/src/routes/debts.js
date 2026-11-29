@@ -107,13 +107,19 @@ async function findDebt(id, userId) {
 
 async function requireAccount(id, userId) {
   const [rows] = await db.execute(
-    'SELECT id FROM accounts WHERE id = ? AND user_id = ? AND deleted_at IS NULL LIMIT 1',
+    'SELECT id, type FROM accounts WHERE id = ? AND user_id = ? AND deleted_at IS NULL LIMIT 1',
     [id, userId],
   );
 
   if (!rows.length) {
     throw new AppError(400, 'invalid_input', 'Choose a valid account.', {
       account_id: 'Choose a valid account.',
+    });
+  }
+
+  if (rows[0].type !== 'liability') {
+    throw new AppError(400, 'invalid_input', 'Choose a liability account.', {
+      account_id: 'Choose a liability account.',
     });
   }
 }

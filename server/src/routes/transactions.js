@@ -6,6 +6,7 @@ import { isValidDateKey, toMysqlDateTime } from '../lib/dates.js';
 import { AppError } from '../middleware/error.js';
 import { requireAuth } from '../middleware/requireAuth.js';
 import { validate } from '../middleware/validate.js';
+import { accrueInterestMiddleware } from '../services/interest.js';
 
 const MAX_CENTS = 1e15;
 const MAX_DESCRIPTION = 500;
@@ -148,6 +149,46 @@ async function requireCategory(id, userId, field = 'category_id') {
   }
 }
 
+const TRANSFER_CATEGORY_NAME = 'Transfer';
+const TRANSFER_CATEGORY_COLOR = '#4f6b57';
+
+async function resolveTransferCategory(userId, executor) {
+  const findExisting = async () => {
+    const [rows] = await executor.execute(
+      `SELECT id FROM categories
+        WHERE user_id = ? AND type = 'transfer' AND deleted_at IS NULL
+        ORDER BY name = 'Transfer' DESC, id ASC
+        LIMIT 1`,
+      [userId],
+    );
+
+    return rows[0]?.id ?? null;
+  };
+
+  const existing = await findExisting();
+  if (existing) return existing;
+
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    const name = attempt === 0 ? TRANSFER_CATEGORY_NAME : `${TRANSFER_CATEGORY_NAME} (${attempt})`;
+
+    try {
+      const [result] = await executor.execute(
+        `INSERT INTO categories (user_id, name, type, parent_id, color, is_active)
+         VALUES (?, ?, 'transfer', NULL, ?, 1)`,
+        [userId, name, TRANSFER_CATEGORY_COLOR],
+      );
+      return result.insertId;
+    } catch (error) {
+      if (error.code !== 'ER_DUP_ENTRY') throw error;
+      // A concurrent transfer or a same-named category may already own the name.
+      const raced = await findExisting();
+      if (raced) return raced;
+    }
+  }
+
+  throw new AppError(500, 'category_unavailable', 'Could not assign a transfer category.');
+}
+
 function queryText(value, field) {
   if (value === undefined || value === '') return undefined;
 
@@ -209,6 +250,7 @@ function queryDate(value, field) {
 const router = express.Router();
 
 router.use(requireAuth);
+router.use(accrueInterestMiddleware);
 
 router.get('/', async (req, res) => {
   const page = queryInt(req.query.page, 'page', {
@@ -409,13 +451,16 @@ transfersRouter.post('/', validate(transferSchema), async (req, res) => {
   try {
     await connection.beginTransaction();
 
+    const categoryId = await resolveTransferCategory(req.user.id, connection);
+
     await connection.execute(
       `INSERT INTO transactions
          (user_id, account_id, category_id, amount_cents, currency, occurred_at, description, transfer_group_id)
-       VALUES (?, ?, NULL, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         req.user.id,
         fromId,
+        categoryId,
         -amountCents,
         currency,
         occurredAt,
@@ -427,10 +472,11 @@ transfersRouter.post('/', validate(transferSchema), async (req, res) => {
     await connection.execute(
       `INSERT INTO transactions
          (user_id, account_id, category_id, amount_cents, currency, occurred_at, description, transfer_group_id)
-       VALUES (?, ?, NULL, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         req.user.id,
         toId,
+        categoryId,
         amountCents,
         currency,
         occurredAt,
