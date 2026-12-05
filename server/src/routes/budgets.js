@@ -2,17 +2,20 @@ import express from 'express';
 import { z } from 'zod';
 import { db } from '../db/pool.js';
 import { currentMonthKey, isValidMonthKey, monthRange } from '../lib/dates.js';
+import { requireCategory } from '../lib/ownership.js';
+import {
+  boolFlagSchema,
+  hasAnyField,
+  idSchema as makeIdSchema,
+  positiveCentsSchema,
+  requireParamId,
+} from '../lib/validation.js';
 import { AppError } from '../middleware/error.js';
 import { requireAuth } from '../middleware/requireAuth.js';
 import { validate } from '../middleware/validate.js';
 
-const MAX_CENTS = 1e15;
-
-const idSchema = z
-  .number()
-  .int('Use a whole number.')
-  .positive('Choose a valid category.')
-  .max(2_147_483_647, 'Choose a valid category.');
+const idSchema = makeIdSchema('Choose a valid category.');
+const limitCentsSchema = positiveCentsSchema('Set a limit greater than zero.');
 
 const createSchema = z.object({
   category_id: idSchema,
@@ -21,26 +24,17 @@ const createSchema = z.object({
     .trim()
     .refine(isValidMonthKey, 'Choose a valid month.')
     .optional(),
-  limit_cents: z
-    .number()
-    .int('Use whole cents.')
-    .positive('Set a limit greater than zero.')
-    .max(MAX_CENTS, 'That amount is too large.'),
-  rollover: z.union([z.boolean(), z.literal(0), z.literal(1)]).default(0),
+  limit_cents: limitCentsSchema,
+  rollover: boolFlagSchema.default(0),
 });
 
 const updateSchema = z
   .object({
     category_id: idSchema.optional(),
-    limit_cents: z
-      .number()
-      .int('Use whole cents.')
-      .positive('Set a limit greater than zero.')
-      .max(MAX_CENTS, 'That amount is too large.')
-      .optional(),
-    rollover: z.union([z.boolean(), z.literal(0), z.literal(1)]).optional(),
+    limit_cents: limitCentsSchema.optional(),
+    rollover: boolFlagSchema.optional(),
   })
-  .refine((values) => Object.values(values).some((value) => value !== undefined), {
+  .refine(hasAnyField, {
     message: 'Nothing to update.',
   });
 
@@ -64,11 +58,6 @@ const SELECT_BUDGET_ROWS = `
     LEFT JOIN categories c ON c.id = bp.category_id AND c.user_id = ?
    WHERE bp.user_id = ?
 `;
-
-function parseId(value) {
-  const id = Number(value);
-  return Number.isInteger(id) && id > 0 ? id : null;
-}
 
 function toBudget(row) {
   return {
@@ -106,19 +95,6 @@ async function findBudget(id, userId) {
   );
 
   return rows[0] ? toBudget(rows[0]) : null;
-}
-
-async function requireCategory(id, userId) {
-  const [rows] = await db.execute(
-    'SELECT id FROM categories WHERE id = ? AND user_id = ? AND deleted_at IS NULL LIMIT 1',
-    [id, userId],
-  );
-
-  if (!rows.length) {
-    throw new AppError(400, 'invalid_input', 'Choose a valid category.', {
-      category_id: 'Choose a valid category.',
-    });
-  }
 }
 
 async function assertUniquePeriod(categoryId, userId, range, excludeId = null) {
@@ -189,8 +165,7 @@ router.post('/', validate(createSchema), async (req, res) => {
 });
 
 router.patch('/:id', validate(updateSchema), async (req, res) => {
-  const id = parseId(req.params.id);
-  if (!id) throw new AppError(404, 'not_found', 'Budget not found.');
+  const id = requireParamId(req.params.id, 'Budget not found.');
 
   const existing = await findBudget(id, req.user.id);
   if (!existing) throw new AppError(404, 'not_found', 'Budget not found.');
@@ -228,8 +203,7 @@ router.patch('/:id', validate(updateSchema), async (req, res) => {
 });
 
 router.delete('/:id', async (req, res) => {
-  const id = parseId(req.params.id);
-  if (!id) throw new AppError(404, 'not_found', 'Budget not found.');
+  const id = requireParamId(req.params.id, 'Budget not found.');
 
   const budget = await findBudget(id, req.user.id);
   if (!budget) throw new AppError(404, 'not_found', 'Budget not found.');

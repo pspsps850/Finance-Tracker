@@ -5,6 +5,13 @@ import {AppError} from '../middleware/error.js';
 import {requireAuth} from '../middleware/requireAuth.js';
 import {validate} from '../middleware/validate.js';
 import {addDays, todayKey} from '../lib/dates.js';
+import {
+  boolFlagSchema,
+  hasAnyField,
+  nonNegativeCentsSchema,
+  requireParamId,
+  signedCentsSchema,
+} from '../lib/validation.js';
 import {accrueInterestMiddleware} from '../services/interest.js';
 
 
@@ -23,9 +30,9 @@ const createSchema = z.object({
     name: z.string().trim().min(1, 'Give the account a name.').max(100, 'Name is too long.'),
     type: z.enum(ACCOUNT_TYPES, { error: 'Pick asset or liability'}),
     subtype: z.enum(ACCOUNT_SUBTYPES, { error: 'Pick a valid account subtype'}),
-    opening_balance_cents: z.number().int('Use whole cents.').min(-1e15).max(1e15).default(0),
-    limit_cents: z.number().int('Use whole cents.').min(0).nullable().optional(),
-    is_active: z.union([z.boolean(), z.literal(0), z.literal(1)]).default(1),
+    opening_balance_cents: signedCentsSchema().default(0),
+    limit_cents: nonNegativeCentsSchema().nullable().optional(),
+    is_active: boolFlagSchema.default(1),
     interest_rate_bps: rateSchema.default(0),
     accrual_frequency: frequencySchema.nullable().default(null)
 });
@@ -34,13 +41,13 @@ const updateSchema = z.object({
     name: z.string().trim().min(1, 'Give the account a name.').max(100, 'Name is too long.').optional(),
     type: z.enum(ACCOUNT_TYPES, { error: 'Pick asset or liability'}).optional(),
     subtype: z.enum(ACCOUNT_SUBTYPES, { error: 'Pick a valid account subtype'}).optional(),
-    opening_balance_cents: z.number().int('Use whole cents.').min(-1e15).max(1e15).optional(),
-    limit_cents: z.number().int('Use whole cents.').min(0).nullable().optional(),
-    is_active: z.union([z.boolean(), z.literal(0), z.literal(1)]).optional(),
+    opening_balance_cents: signedCentsSchema().optional(),
+    limit_cents: nonNegativeCentsSchema().nullable().optional(),
+    is_active: boolFlagSchema.optional(),
     interest_rate_bps: rateSchema.optional(),
     accrual_frequency: frequencySchema.nullable().optional()
 })
-.refine((values) => Object.values(values).some((value) => value !== undefined),{
+.refine(hasAnyField, {
     message: 'Nothing to update.'
 });
 
@@ -69,11 +76,6 @@ const SELECT_ACCOUNT = `
     WHERE a.user_id = ? AND a.deleted_at IS NULL
 `;
 
-
-function parseId(value){
-    const id = Number(value);
-    return Number.isInteger(id) && id > 0 ? id : null;
-}
 
 function assertPair(type, subtype){
     if(!SUBTYPES_BY_TYPE[type]?.has(subtype)){
@@ -207,8 +209,7 @@ router.post('/', validate(createSchema), async (req, res) => {
 });
 
 router.patch('/:id', validate(updateSchema), async (req, res) => {
-  const id = parseId(req.params.id);
-  if (!id) throw new AppError(404, 'not_found', 'Account not found.');
+  const id = requireParamId(req.params.id, 'Account not found.');
 
   const existing = await findAccount(id, req.user.id);
   if (!existing) throw new AppError(404, 'not_found', 'Account not found.');
@@ -255,8 +256,7 @@ router.patch('/:id', validate(updateSchema), async (req, res) => {
 });
 
 router.delete('/:id', async (req, res) => {
-  const id = parseId(req.params.id);
-  if (!id) throw new AppError(404, 'not_found', 'Account not found.');
+  const id = requireParamId(req.params.id, 'Account not found.');
 
   const account = await findAccount(id, req.user.id);
   if (!account) throw new AppError(404, 'not_found', 'Account not found.');

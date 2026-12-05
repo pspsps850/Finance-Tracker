@@ -2,18 +2,22 @@ import express from 'express';
 import { z } from 'zod';
 import { db } from '../db/pool.js';
 import { isValidDateKey, todayKey } from '../lib/dates.js';
+import { requireAccount, requireCategory } from '../lib/ownership.js';
+import {
+  boolFlagSchema,
+  hasAnyField,
+  idSchema as makeIdSchema,
+  positiveCentsSchema,
+  requireParamId,
+} from '../lib/validation.js';
 import { AppError } from '../middleware/error.js';
 import { requireAuth } from '../middleware/requireAuth.js';
 import { validate } from '../middleware/validate.js';
 
 const BILLING_CYCLES = ['weekly', 'monthly', 'quarterly', 'yearly'];
-const MAX_CENTS = 1e15;
 
-const idSchema = z
-  .number()
-  .int('Use a whole number.')
-  .positive('Choose a valid record.')
-  .max(2_147_483_647, 'Choose a valid record.');
+const idSchema = makeIdSchema();
+const amountCentsSchema = positiveCentsSchema();
 
 const dateKeySchema = z
   .string()
@@ -22,34 +26,25 @@ const dateKeySchema = z
 
 const createSchema = z.object({
   name: z.string().trim().min(1, 'Name the subscription.').max(100, 'Name is too long.'),
-  amount_cents: z
-    .number()
-    .int('Use whole cents.')
-    .positive('Enter an amount greater than zero.')
-    .max(MAX_CENTS, 'That amount is too large.'),
+  amount_cents: amountCentsSchema,
   billing_cycle: z.enum(BILLING_CYCLES, { error: 'Pick a valid billing cycle.' }).default('monthly'),
   next_due_date: dateKeySchema.optional(),
   account_id: idSchema.nullable().optional(),
   category_id: idSchema.nullable().optional(),
-  is_active: z.union([z.boolean(), z.literal(0), z.literal(1)]).default(1),
+  is_active: boolFlagSchema.default(1),
 });
 
 const updateSchema = z
   .object({
     name: z.string().trim().min(1, 'Name the subscription.').max(100, 'Name is too long.').optional(),
-    amount_cents: z
-      .number()
-      .int('Use whole cents.')
-      .positive('Enter an amount greater than zero.')
-      .max(MAX_CENTS, 'That amount is too large.')
-      .optional(),
+    amount_cents: amountCentsSchema.optional(),
     billing_cycle: z.enum(BILLING_CYCLES, { error: 'Pick a valid billing cycle.' }).optional(),
     next_due_date: dateKeySchema.optional(),
     account_id: idSchema.nullable().optional(),
     category_id: idSchema.nullable().optional(),
-    is_active: z.union([z.boolean(), z.literal(0), z.literal(1)]).optional(),
+    is_active: boolFlagSchema.optional(),
   })
-  .refine((values) => Object.values(values).some((value) => value !== undefined), {
+  .refine(hasAnyField, {
     message: 'Nothing to update.',
   });
 
@@ -70,11 +65,6 @@ const SELECT_SUBSCRIPTION_ROWS = `
     LEFT JOIN categories c ON c.id = s.category_id
    WHERE s.user_id = ? AND s.deleted_at IS NULL
 `;
-
-function parseId(value) {
-  const id = Number(value);
-  return Number.isInteger(id) && id > 0 ? id : null;
-}
 
 function toSubscription(row) {
   return {
@@ -108,32 +98,6 @@ async function findSubscription(id, userId) {
   );
 
   return rows[0] ? toSubscription(rows[0]) : null;
-}
-
-async function requireAccount(id, userId) {
-  const [rows] = await db.execute(
-    'SELECT id FROM accounts WHERE id = ? AND user_id = ? AND deleted_at IS NULL LIMIT 1',
-    [id, userId],
-  );
-
-  if (!rows.length) {
-    throw new AppError(400, 'invalid_input', 'Choose a valid account.', {
-      account_id: 'Choose a valid account.',
-    });
-  }
-}
-
-async function requireCategory(id, userId) {
-  const [rows] = await db.execute(
-    'SELECT id FROM categories WHERE id = ? AND user_id = ? AND deleted_at IS NULL LIMIT 1',
-    [id, userId],
-  );
-
-  if (!rows.length) {
-    throw new AppError(400, 'invalid_input', 'Choose a valid category.', {
-      category_id: 'Choose a valid category.',
-    });
-  }
 }
 
 const router = express.Router();
@@ -178,8 +142,7 @@ router.post('/', validate(createSchema), async (req, res) => {
 });
 
 router.patch('/:id', validate(updateSchema), async (req, res) => {
-  const id = parseId(req.params.id);
-  if (!id) throw new AppError(404, 'not_found', 'Subscription not found.');
+  const id = requireParamId(req.params.id, 'Subscription not found.');
 
   const existing = await findSubscription(id, req.user.id);
   if (!existing) throw new AppError(404, 'not_found', 'Subscription not found.');
@@ -219,8 +182,7 @@ router.patch('/:id', validate(updateSchema), async (req, res) => {
 });
 
 router.delete('/:id', async (req, res) => {
-  const id = parseId(req.params.id);
-  if (!id) throw new AppError(404, 'not_found', 'Subscription not found.');
+  const id = requireParamId(req.params.id, 'Subscription not found.');
 
   const subscription = await findSubscription(id, req.user.id);
   if (!subscription) throw new AppError(404, 'not_found', 'Subscription not found.');

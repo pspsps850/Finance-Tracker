@@ -3,26 +3,25 @@ import express from 'express';
 import { z } from 'zod';
 import { db } from '../db/pool.js';
 import { isValidDateKey, toMysqlDateTime } from '../lib/dates.js';
+import { requireAccount, requireCategory } from '../lib/ownership.js';
+import {
+  hasAnyField,
+  idSchema as makeIdSchema,
+  occurredAtSchema,
+  positiveCentsSchema,
+  requireParamId,
+  signedCentsSchema,
+} from '../lib/validation.js';
 import { AppError } from '../middleware/error.js';
 import { requireAuth } from '../middleware/requireAuth.js';
 import { validate } from '../middleware/validate.js';
 import { accrueInterestMiddleware } from '../services/interest.js';
 
-const MAX_CENTS = 1e15;
 const MAX_DESCRIPTION = 500;
 
-const idSchema = z
-  .number()
-  .int('Use a whole number.')
-  .positive('Choose a valid record.')
-  .max(2_147_483_647, 'Choose a valid record.');
+const idSchema = makeIdSchema();
 
-const amountSchema = z
-  .number()
-  .int('Use whole cents.')
-  .min(-MAX_CENTS, 'That amount is too large.')
-  .max(MAX_CENTS, 'That amount is too large.')
-  .refine((value) => value !== 0, 'Amount cannot be zero.');
+const amountSchema = signedCentsSchema().refine((value) => value !== 0, 'Amount cannot be zero.');
 
 const descriptionSchema = z
   .string()
@@ -30,12 +29,6 @@ const descriptionSchema = z
   .max(MAX_DESCRIPTION, 'Description is too long.')
   .nullable()
   .optional();
-
-const occurredAtSchema = z
-  .string()
-  .trim()
-  .min(1, 'Choose when it happened.')
-  .refine((value) => toMysqlDateTime(value) !== null, 'Enter a valid date and time.');
 
 const createSchema = z.object({
   account_id: idSchema,
@@ -53,7 +46,7 @@ const updateSchema = z
     occurred_at: occurredAtSchema.optional(),
     description: descriptionSchema,
   })
-  .refine((values) => Object.values(values).some((value) => value !== undefined), {
+  .refine(hasAnyField, {
     message: 'Nothing to update.',
   });
 
@@ -61,11 +54,7 @@ const transferSchema = z
   .object({
     from_account_id: idSchema,
     to_account_id: idSchema,
-    amount_cents: z
-      .number()
-      .int('Use whole cents.')
-      .positive('Enter an amount greater than zero.')
-      .max(MAX_CENTS, 'That amount is too large.'),
+    amount_cents: positiveCentsSchema(),
     occurred_at: occurredAtSchema.optional(),
     description: descriptionSchema,
   })
@@ -87,11 +76,6 @@ export const SELECT_TRANSACTION = `
     JOIN accounts a ON a.id = t.account_id
     LEFT JOIN categories c ON c.id = t.category_id
 `;
-
-function parseId(value) {
-  const id = Number(value);
-  return Number.isInteger(id) && id > 0 ? id : null;
-}
 
 export function toTransaction(row) {
   return {
@@ -123,34 +107,6 @@ async function findTransaction(id, userId, executor = db) {
   );
 
   return rows[0] ? toTransaction(rows[0]) : null;
-}
-
-async function requireAccount(id, userId, field = 'account_id') {
-  const [rows] = await db.execute(
-    'SELECT id FROM accounts WHERE id = ? AND user_id = ? AND deleted_at IS NULL LIMIT 1',
-    [id, userId],
-  );
-
-  if (!rows.length) {
-    throw new AppError(400, 'invalid_input', 'Choose a valid account.', {
-      [field]: 'Choose a valid account.',
-    });
-  }
-}
-
-async function requireCategory(id, userId, field = 'category_id') {
-  if (id === null || id === undefined) return;
-
-  const [rows] = await db.execute(
-    'SELECT id FROM categories WHERE id = ? AND user_id = ? AND deleted_at IS NULL LIMIT 1',
-    [id, userId],
-  );
-
-  if (!rows.length) {
-    throw new AppError(400, 'invalid_input', 'Choose a valid category.', {
-      [field]: 'Choose a valid category.',
-    });
-  }
 }
 
 const TRANSFER_CATEGORY_NAME = 'Transfer';
@@ -398,8 +354,7 @@ router.post('/', validate(createSchema), async (req, res) => {
 });
 
 router.patch('/:id', validate(updateSchema), async (req, res) => {
-  const id = parseId(req.params.id);
-  if (!id) throw new AppError(404, 'not_found', 'Transaction not found.');
+  const id = requireParamId(req.params.id, 'Transaction not found.');
 
   const existing = await findTransaction(id, req.user.id);
   if (!existing) throw new AppError(404, 'not_found', 'Transaction not found.');
@@ -441,8 +396,7 @@ router.patch('/:id', validate(updateSchema), async (req, res) => {
 });
 
 router.delete('/:id', async (req, res) => {
-  const id = parseId(req.params.id);
-  if (!id) throw new AppError(404, 'not_found', 'Transaction not found.');
+  const id = requireParamId(req.params.id, 'Transaction not found.');
 
   const transaction = await findTransaction(id, req.user.id);
   if (!transaction) throw new AppError(404, 'not_found', 'Transaction not found.');

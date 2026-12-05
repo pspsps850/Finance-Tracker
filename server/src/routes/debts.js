@@ -3,6 +3,15 @@ import express from 'express';
 import { z } from 'zod';
 import { db } from '../db/pool.js';
 import { toMysqlDateTime } from '../lib/dates.js';
+import { requireAccount } from '../lib/ownership.js';
+import {
+  hasAnyField,
+  idSchema as makeIdSchema,
+  nonNegativeCentsSchema,
+  occurredAtSchema,
+  positiveCentsSchema,
+  requireParamId,
+} from '../lib/validation.js';
 import { AppError } from '../middleware/error.js';
 import { requireAuth } from '../middleware/requireAuth.js';
 import { validate } from '../middleware/validate.js';
@@ -12,32 +21,12 @@ import {
   toTransaction,
 } from './transactions.js';
 
-const MAX_CENTS = 1e15;
 const MAX_RATE_BPS = 1_000_000;
 
-const idSchema = z
-  .number()
-  .int('Use a whole number.')
-  .positive('Choose a valid record.')
-  .max(2_147_483_647, 'Choose a valid record.');
-
-const principalSchema = z
-  .number()
-  .int('Use whole cents.')
-  .positive('Enter the original amount.')
-  .max(MAX_CENTS, 'That amount is too large.');
-
-const balanceSchema = z
-  .number()
-  .int('Use whole cents.')
-  .min(0, 'Enter a balance of zero or more.')
-  .max(MAX_CENTS, 'That amount is too large.');
-
-const paymentSchema = z
-  .number()
-  .int('Use whole cents.')
-  .min(0, 'Enter a payment of zero or more.')
-  .max(MAX_CENTS, 'That amount is too large.');
+const idSchema = makeIdSchema();
+const principalSchema = positiveCentsSchema('Enter the original amount.');
+const balanceSchema = nonNegativeCentsSchema('Enter a balance of zero or more.');
+const paymentSchema = nonNegativeCentsSchema('Enter a payment of zero or more.');
 
 const rateSchema = z
   .number()
@@ -72,22 +61,12 @@ const updateSchema = z
     minimum_payment_cents: paymentSchema.optional(),
     due_day: dueDaySchema.optional(),
   })
-  .refine((values) => Object.values(values).some((value) => value !== undefined), {
+  .refine(hasAnyField, {
     message: 'Nothing to update.',
   });
 
-const occurredAtSchema = z
-  .string()
-  .trim()
-  .min(1, 'Choose when it happened.')
-  .refine((value) => toMysqlDateTime(value) !== null, 'Enter a valid date and time.');
-
 const paymentRequestSchema = z.object({
-  amount_cents: z
-    .number()
-    .int('Use whole cents.')
-    .positive('Enter an amount greater than zero.')
-    .max(MAX_CENTS, 'That amount is too large.'),
+  amount_cents: positiveCentsSchema(),
   from_account_id: idSchema,
   occurred_at: occurredAtSchema.optional(),
 });
@@ -97,11 +76,6 @@ const SELECT_DEBT = `
          interest_rate_bps, minimum_payment_cents, due_day, created_at, deleted_at
     FROM debts
 `;
-
-function parseId(value) {
-  const id = Number(value);
-  return Number.isInteger(id) && id > 0 ? id : null;
-}
 
 function toDebt(row) {
   return {
@@ -128,39 +102,6 @@ async function findDebt(id, userId) {
   return rows[0] ? toDebt(rows[0]) : null;
 }
 
-async function requireAccount(id, userId) {
-  const [rows] = await db.execute(
-    'SELECT id, type FROM accounts WHERE id = ? AND user_id = ? AND deleted_at IS NULL LIMIT 1',
-    [id, userId],
-  );
-
-  if (!rows.length) {
-    throw new AppError(400, 'invalid_input', 'Choose a valid account.', {
-      account_id: 'Choose a valid account.',
-    });
-  }
-
-  if (rows[0].type !== 'liability') {
-    throw new AppError(400, 'invalid_input', 'Choose a liability account.', {
-      account_id: 'Choose a liability account.',
-    });
-  }
-}
-
-async function requireActiveAccount(id, userId, type, field) {
-  const [rows] = await db.execute(
-    `SELECT id FROM accounts
-      WHERE id = ? AND user_id = ? AND type = ? AND is_active = 1 AND deleted_at IS NULL LIMIT 1`,
-    [id, userId, type],
-  );
-
-  if (!rows.length) {
-    throw new AppError(400, 'invalid_input', `Choose an active ${type} account.`, {
-      [field]: `Choose an active ${type} account.`,
-    });
-  }
-}
-
 async function requirePayableDebtAccount(debt, userId) {
   if (debt.account_id === null) {
     throw new AppError(400, 'invalid_input', 'Link this debt to an active liability account.', {
@@ -168,7 +109,7 @@ async function requirePayableDebtAccount(debt, userId) {
     });
   }
 
-  await requireActiveAccount(debt.account_id, userId, 'liability', 'account_id');
+  await requireAccount(debt.account_id, userId, { type: 'liability', activeOnly: true });
 }
 
 const router = express.Router();
@@ -190,7 +131,7 @@ router.post('/', validate(createSchema), async (req, res) => {
   const { name, principal_cents: principalCents, current_balance_cents: balanceCents } = req.body;
   const accountId = req.body.account_id ?? null;
 
-  if (accountId !== null) await requireAccount(accountId, req.user.id);
+  if (accountId !== null) await requireAccount(accountId, req.user.id, { type: 'liability' });
 
   const [result] = await db.execute(
     `INSERT INTO debts
@@ -213,14 +154,17 @@ router.post('/', validate(createSchema), async (req, res) => {
 });
 
 router.post('/:id/payments', validate(paymentRequestSchema), async (req, res) => {
-  const id = parseId(req.params.id);
-  if (!id) throw new AppError(404, 'not_found', 'Debt not found.');
+  const id = requireParamId(req.params.id, 'Debt not found.');
 
   const debt = await findDebt(id, req.user.id);
   if (!debt) throw new AppError(404, 'not_found', 'Debt not found.');
 
   await requirePayableDebtAccount(debt, req.user.id);
-  await requireActiveAccount(req.body.from_account_id, req.user.id, 'asset', 'from_account_id');
+  await requireAccount(req.body.from_account_id, req.user.id, {
+    type: 'asset',
+    activeOnly: true,
+    field: 'from_account_id',
+  });
 
   const amountCents = req.body.amount_cents;
   if (amountCents > debt.current_balance_cents) {
@@ -316,14 +260,13 @@ router.post('/:id/payments', validate(paymentRequestSchema), async (req, res) =>
 });
 
 router.patch('/:id', validate(updateSchema), async (req, res) => {
-  const id = parseId(req.params.id);
-  if (!id) throw new AppError(404, 'not_found', 'Debt not found.');
+  const id = requireParamId(req.params.id, 'Debt not found.');
 
   const existing = await findDebt(id, req.user.id);
   if (!existing) throw new AppError(404, 'not_found', 'Debt not found.');
 
   if (req.body.account_id !== undefined && req.body.account_id !== null) {
-    await requireAccount(req.body.account_id, req.user.id);
+    await requireAccount(req.body.account_id, req.user.id, { type: 'liability' });
   }
 
   const fields = [];
@@ -353,8 +296,7 @@ router.patch('/:id', validate(updateSchema), async (req, res) => {
 });
 
 router.delete('/:id', async (req, res) => {
-  const id = parseId(req.params.id);
-  if (!id) throw new AppError(404, 'not_found', 'Debt not found.');
+  const id = requireParamId(req.params.id, 'Debt not found.');
 
   const debt = await findDebt(id, req.user.id);
   if (!debt) throw new AppError(404, 'not_found', 'Debt not found.');

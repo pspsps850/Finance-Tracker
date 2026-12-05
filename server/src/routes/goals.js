@@ -2,24 +2,21 @@ import express from 'express';
 import { z } from 'zod';
 import { db } from '../db/pool.js';
 import { toMysqlDateTime, isValidDateKey } from '../lib/dates.js';
+import { requireAccount } from '../lib/ownership.js';
+import {
+  hasAnyField,
+  idSchema as makeIdSchema,
+  positiveCentsSchema,
+  requireParamId,
+} from '../lib/validation.js';
 import { AppError } from '../middleware/error.js';
 import { requireAuth } from '../middleware/requireAuth.js';
 import { validate } from '../middleware/validate.js';
 
 const GOAL_STATUSES = ['active', 'achieved', 'archived'];
-const MAX_CENTS = 1e15;
 
-const idSchema = z
-  .number()
-  .int('Use a whole number.')
-  .positive('Choose a valid record.')
-  .max(2_147_483_647, 'Choose a valid record.');
-
-const targetCentsSchema = z
-  .number()
-  .int('Use whole cents.')
-  .positive('Set a target greater than zero.')
-  .max(MAX_CENTS, 'That amount is too large.');
+const idSchema = makeIdSchema();
+const targetCentsSchema = positiveCentsSchema('Set a target greater than zero.');
 
 const dateKeySchema = z
   .string()
@@ -42,17 +39,13 @@ const updateSchema = z
     linked_account_id: idSchema.nullable().optional(),
     status: z.enum(GOAL_STATUSES, { error: 'Pick a valid goal status.' }).optional(),
   })
-  .refine((values) => Object.values(values).some((value) => value !== undefined), {
+  .refine(hasAnyField, {
     message: 'Nothing to update.',
   });
 
 const allocationSchema = z.object({
   account_id: idSchema,
-  amount_cents: z
-    .number()
-    .int('Use whole cents.')
-    .positive('Enter an amount greater than zero.')
-    .max(MAX_CENTS, 'That amount is too large.'),
+  amount_cents: positiveCentsSchema(),
   allocated_at: z
     .string()
     .trim()
@@ -80,11 +73,6 @@ const SELECT_GOAL_ROWS = `
    WHERE g.user_id = ? AND g.deleted_at IS NULL
    GROUP BY g.id, a.name
 `;
-
-function parseId(value) {
-  const id = Number(value);
-  return Number.isInteger(id) && id > 0 ? id : null;
-}
 
 function toGoal(row) {
   return {
@@ -122,19 +110,6 @@ async function findGoal(id, userId) {
   return rows[0] ? toGoal(rows[0]) : null;
 }
 
-async function requireAccount(id, userId) {
-  const [rows] = await db.execute(
-    'SELECT id FROM accounts WHERE id = ? AND user_id = ? AND deleted_at IS NULL LIMIT 1',
-    [id, userId],
-  );
-
-  if (!rows.length) {
-    throw new AppError(400, 'invalid_input', 'Choose a valid account.', {
-      account_id: 'Choose a valid account.',
-    });
-  }
-}
-
 const router = express.Router();
 
 router.use(requireAuth);
@@ -167,8 +142,7 @@ router.post('/', validate(createSchema), async (req, res) => {
 });
 
 router.patch('/:id', validate(updateSchema), async (req, res) => {
-  const id = parseId(req.params.id);
-  if (!id) throw new AppError(404, 'not_found', 'Goal not found.');
+  const id = requireParamId(req.params.id, 'Goal not found.');
 
   const existing = await findGoal(id, req.user.id);
   if (!existing) throw new AppError(404, 'not_found', 'Goal not found.');
@@ -202,8 +176,7 @@ router.patch('/:id', validate(updateSchema), async (req, res) => {
 });
 
 router.delete('/:id', async (req, res) => {
-  const id = parseId(req.params.id);
-  if (!id) throw new AppError(404, 'not_found', 'Goal not found.');
+  const id = requireParamId(req.params.id, 'Goal not found.');
 
   const goal = await findGoal(id, req.user.id);
   if (!goal) throw new AppError(404, 'not_found', 'Goal not found.');
@@ -239,8 +212,7 @@ router.delete('/:id', async (req, res) => {
 });
 
 router.post('/:id/allocations', validate(allocationSchema), async (req, res) => {
-  const id = parseId(req.params.id);
-  if (!id) throw new AppError(404, 'not_found', 'Goal not found.');
+  const id = requireParamId(req.params.id, 'Goal not found.');
 
   const goal = await findGoal(id, req.user.id);
   if (!goal) throw new AppError(404, 'not_found', 'Goal not found.');

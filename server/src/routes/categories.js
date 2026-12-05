@@ -1,6 +1,7 @@
 import express from 'express';
 import { z } from 'zod';
 import { db } from '../db/pool.js';
+import { boolFlagSchema, hasAnyField, idSchema, requireParamId } from '../lib/validation.js';
 import { AppError } from '../middleware/error.js';
 import { requireAuth } from '../middleware/requireAuth.js';
 import { validate } from '../middleware/validate.js';
@@ -24,18 +25,14 @@ const colorSchema = z
   .regex(/^#[0-9a-fA-F]{6}$/, 'Use a 6-digit hex colour.')
   .nullable();
 
-const parentIdSchema = z
-  .number()
-  .int('Use a whole number.')
-  .positive('Choose a valid parent.')
-  .max(2_147_483_647, 'Choose a valid parent.');
+const parentIdSchema = idSchema('Choose a valid parent.');
 
 const createSchema = z.object({
   name: z.string().trim().min(1, 'Give the category a name.').max(100, 'Name is too long.'),
   type: z.enum(CATEGORY_TYPES, { error: 'Pick a valid category type.' }),
   parent_id: parentIdSchema.nullable().optional(),
   color: colorSchema.optional(),
-  is_active: z.union([z.boolean(), z.literal(0), z.literal(1)]).default(1),
+  is_active: boolFlagSchema.default(1),
 });
 
 const updateSchema = z
@@ -44,9 +41,9 @@ const updateSchema = z
     type: z.enum(CATEGORY_TYPES, { error: 'Pick a valid category type.' }).optional(),
     parent_id: parentIdSchema.nullable().optional(),
     color: colorSchema.optional(),
-    is_active: z.union([z.boolean(), z.literal(0), z.literal(1)]).optional(),
+    is_active: boolFlagSchema.optional(),
   })
-  .refine((values) => Object.values(values).some((value) => value !== undefined), {
+  .refine(hasAnyField, {
     message: 'Nothing to update.',
   });
 
@@ -54,11 +51,6 @@ const SELECT_CATEGORY = `
   SELECT id, user_id, name, type, parent_id, color, is_active, created_at, deleted_at
     FROM categories
 `;
-
-function parseId(value) {
-  const id = Number(value);
-  return Number.isInteger(id) && id > 0 ? id : null;
-}
 
 function toCategory(row) {
   return {
@@ -165,8 +157,7 @@ router.post('/', validate(createSchema), async (req, res) => {
 });
 
 router.patch('/:id', validate(updateSchema), async (req, res) => {
-  const id = parseId(req.params.id);
-  if (!id) throw new AppError(404, 'not_found', 'Category not found.');
+  const id = requireParamId(req.params.id, 'Category not found.');
 
   const existing = await findCategory(id, req.user.id);
   if (!existing) throw new AppError(404, 'not_found', 'Category not found.');
@@ -217,8 +208,7 @@ router.patch('/:id', validate(updateSchema), async (req, res) => {
 });
 
 router.delete('/:id', async (req, res) => {
-  const id = parseId(req.params.id);
-  if (!id) throw new AppError(404, 'not_found', 'Category not found.');
+  const id = requireParamId(req.params.id, 'Category not found.');
 
   const category = await findCategory(id, req.user.id);
   if (!category) throw new AppError(404, 'not_found', 'Category not found.');
